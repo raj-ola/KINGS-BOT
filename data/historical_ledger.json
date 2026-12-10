@@ -1,1 +1,107 @@
-tests/test_strategy.py
+{
+  "scope": [
+    "NEARUSDT",
+    "AAVEUSDT"
+  ],
+  "records": [
+    {
+      "id": "KINGS-AAVE-20261209-01",
+      "date": "2026-12-09",
+      "symbol": "AAVEUSDT",
+      "side": "SHORT",
+      "entries": [
+        {
+          "quantity": 5,
+          "price": 93.5
+        },
+        {
+          "quantity": 1,
+          "price": 92.5
+        }
+      ],
+      "status": "USER_CONFIRMED_FILLED_AND_CLOSED_PROFITABLY",
+      "exit_price": null,
+      "realized_pnl": null,
+      "notes": "User confirmed both orders filled and closed profitably. Exact exit prices, fees and realized P&L were not provided."
+    },
+    {
+      "id": "KINGS-AAVE-20261210-OPEN-SNAPSHOT",
+      "date": "2026-12-10",
+      "symbol": "AAVEUSDT",
+      "side": "SHORT",
+      "entry_zone": [
+        93.5,
+        94.2
+      ],
+      "stop": 95.2,
+      "targets": [
+        90.74,
+        89.78,
+        88.89
+      ],
+      "status": "HISTORICAL_USER_CONFIRMED_OPEN_SNAPSHOT",
+      "quantity": null,
+      "average_fill": null,
+      "current_status": "UNKNOWN",
+      "notes": "User reported short filled/open and long order not placed. Do not assume it remains open."
+    },
+    {
+      "id": "KINGS-AAVE-20261210-LONG-INVALIDATED",
+      "date": "2026-12-10",
+      "symbol": "AAVEUSDT",
+      "side": "LONG",
+      "entry_zone": [
+        89.95,
+        90.3
+      ],
+      "stop": 89.25,
+      "targets": [
+        92.08,
+        93.76,
+        94.74
+      ],
+      "status": "INVALIDATED_FOR_REASSESSMENT_NO_ORDER_PLACED",
+      "notes": "Evidence of lows near 87.18 meant the proposed long and stop needed rebuilding; 88.82 was considered too high for wick protection."
+    },
+    {
+      "id": "KINGS-AAVE-20261209-SHORT-IDEA",
+      "date": "2026-12-09",
+      "symbol": "AAVEUSDT",
+      "side": "SHORT",
+      "entry_zone": [
+        92.5,
+        93.5
+      ],
+      "stop": 95.0,
+      "targets": [
+        89.2,
+        87.18,
+        85.34
+      ],
+      "status": "HISTORICAL_SIGNAL_PLAN",
+      "notes": "Do not treat as a live order or infer execution."
+    },
+    {
+      "id": "KINGS-NEAR-20261209-SHORT-IDEA",
+      "date": "2026-12-09",
+      "symbol": "NEARUSDT",
+      "side": "SHORT",
+      "entry_zone": [
+        2.98,
+        3.04
+      ],
+      "stop": 3.1,
+      "targets": [
+        2.706,
+        2.654
+      ],
+      "status": "HISTORICAL_SIGNAL_PLAN_OUTCOME_UNKNOWN",
+      "notes": "Only recovered target levels retained; remaining target ladder and execution status unavailable."
+    }
+  ],
+  "limitations": [
+    "This is not a complete exchange trade export.",
+    "No live exposure is inferred from historical snapshots.",
+    "Unknown exit prices, quantities, fees and P&L remain null."
+  ]
+}
