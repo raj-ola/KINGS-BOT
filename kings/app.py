@@ -1,0 +1,96 @@
+import asyncio, logging, secrets
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+from .config import settings
+from .manager import KingsManager
+from .models import SYMBOLS
+
+logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
+manager = KingsManager()
+scheduler_task = None
+
+async def scheduler():
+    while True:
+        try:
+            await manager.scan()
+        except Exception:
+            logging.exception("KINGS scheduled scan failed")
+        await asyncio.sleep(settings.scan_interval_seconds)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global scheduler_task
+    scheduler_task = asyncio.create_task(scheduler())
+    yield
+    scheduler_task.cancel()
+    try:
+        await scheduler_task
+    except asyncio.CancelledError:
+        pass
+    await manager.close()
+
+app = FastAPI(title="KINGS V1", version="1.0.0", lifespan=lifespan)
+
+def auth(token: str | None):
+    if not settings.kings_api_token:
+        raise HTTPException(503, "KINGS_API_TOKEN is not configured; admin API is disabled.")
+    if not token or not secrets.compare_digest(token, settings.kings_api_token):
+        raise HTTPException(401, "Invalid KINGS API token.")
+
+class TradeIn(BaseModel):
+    symbol: str
+    side: str
+    entry_price: float = Field(gt=0)
+    quantity: float | None = Field(default=None, gt=0)
+    stop_price: float = Field(gt=0)
+    targets: list[float]
+    source_signal_id: int | None = None
+    notes: str = ""
+
+class EventIn(BaseModel):
+    event_type: str
+    price: float | None = Field(default=None, gt=0)
+    quantity: float | None = Field(default=None, gt=0)
+    notes: str = ""
+
+@app.get("/health")
+async def health():
+    return {"status":"ok","service":"kings-v1","last_scan":manager.last_scan}
+
+@app.get("/")
+async def root():
+    return {"service":"KINGS V1","symbols":SYMBOLS,"timeframe":"4h completed candles",
+            "schedule_seconds":settings.scan_interval_seconds,"execution":"manual_only"}
+
+@app.post("/admin/scan")
+async def manual_scan(x_kings_token: str | None = Header(default=None)):
+    auth(x_kings_token)
+    return await manager.scan()
+
+@app.get("/admin/signals")
+async def signals(x_kings_token: str | None = Header(default=None)):
+    auth(x_kings_token)
+    return manager.store.recent_signals()
+
+@app.get("/admin/trades")
+async def trades(x_kings_token: str | None = Header(default=None)):
+    auth(x_kings_token)
+    return manager.store.trades()
+
+@app.post("/admin/trades")
+async def add_trade(body: TradeIn, x_kings_token: str | None = Header(default=None)):
+    auth(x_kings_token)
+    if body.symbol not in SYMBOLS or body.side not in ("LONG","SHORT"):
+        raise HTTPException(400,"Only NEARUSDT/AAVEUSDT LONG or SHORT are permitted.")
+    trade_id = manager.store.add_trade(body.model_dump())
+    return {"trade_id":trade_id,"status":"OPEN","execution_source":"USER_CONFIRMED"}
+
+@app.post("/admin/trades/{trade_id}/events")
+async def add_event(trade_id: int, body: EventIn, x_kings_token: str | None = Header(default=None)):
+    auth(x_kings_token)
+    try:
+        manager.store.event(trade_id,body.event_type,body.price,body.quantity,body.notes)
+    except ValueError as e:
+        raise HTTPException(404,str(e))
+    return {"trade_id":trade_id,"event_recorded":True,"event_type":body.event_type}
