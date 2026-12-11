@@ -14,6 +14,8 @@ SNAPSHOT_LIMIT = 1000
 STALE_AFTER_SECONDS = 5
 RESYNC_DELAY_SECONDS = 1
 MAX_RESYNC_ATTEMPTS = 5
+SNAPSHOT_BRIDGE_WAIT_SECONDS = 2.0
+SNAPSHOT_BRIDGE_POLL_SECONDS = 0.01
 RESYNC_RETRY_DELAY_SECONDS = 5
 STARTUP_SYNC_TIMEOUT_SECONDS = 15
 STARTUP_SYNC_POLL_SECONDS = 0.1
@@ -219,6 +221,48 @@ class OrderBookController:
             name=f"kings-orderbook-resync-{symbol}",
         )
 
+    async def _wait_for_snapshot_bridge(self, symbol, snapshot):
+        """Wait for a buffered event covering this exact REST snapshot."""
+        if not isinstance(snapshot, dict):
+            return True
+
+        update_id = snapshot.get("lastUpdateId")
+        if (
+            not isinstance(update_id, int)
+            or isinstance(update_id, bool)
+        ):
+            # load_snapshot remains responsible for authoritative validation.
+            return True
+
+        deadline = time.monotonic() + SNAPSHOT_BRIDGE_WAIT_SECONDS
+        book = self.books.get(symbol)
+
+        while self.running:
+            buffered = list(book.buffer)
+
+            first_reaching = next(
+                (
+                    event for event in buffered
+                    if event["u"] >= update_id
+                ),
+                None,
+            )
+
+            if first_reaching is not None:
+                # Once the stream has passed the snapshot ID without
+                # overlapping it, this snapshot cannot be used safely.
+                return first_reaching["U"] <= update_id
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+
+            await asyncio.sleep(
+                min(SNAPSHOT_BRIDGE_POLL_SECONDS, remaining)
+            )
+
+        return False
+
     async def _resynchronise(self, symbol):
         book = self.books.get(symbol)
 
@@ -244,22 +288,65 @@ class OrderBookController:
                     if not self.running:
                         return
 
-                    success = book.load_snapshot(snapshot)
+                    bridge_ready = await self._wait_for_snapshot_bridge(
+                        symbol,
+                        snapshot,
+                    )
 
-                    if success and book.state == "SYNCED":
-                        self.last_snapshot_at[symbol] = time.time()
-                        self.last_error[symbol] = None
-
-                        log.info(
-                            "Order book synchronised: %s update_id=%s",
-                            symbol,
-                            book.last_update_id,
-                        )
+                    if not self.running:
                         return
 
-                    self.last_error[symbol] = (
-                        "Snapshot did not bridge buffered depth events."
-                    )
+                    if not bridge_ready:
+                        update_id = snapshot.get("lastUpdateId")
+                        buffered = list(book.buffer)
+
+                        first_reaching = next(
+                            (
+                                event for event in buffered
+                                if event["u"] >= update_id
+                            ),
+                            None,
+                        )
+
+                        if first_reaching is None:
+                            reason = (
+                                "No buffered depth event covered snapshot "
+                                f"lastUpdateId={update_id} within "
+                                f"{SNAPSHOT_BRIDGE_WAIT_SECONDS:.2f}s."
+                            )
+                        else:
+                            reason = (
+                                "Snapshot was overtaken before a bridging "
+                                f"event arrived: snapshot={update_id}, "
+                                f"first_event_U={first_reaching['U']}, "
+                                f"first_event_u={first_reaching['u']}."
+                            )
+
+                        self.last_error[symbol] = reason
+                        log.debug(
+                            "Snapshot bridge not ready for %s: %s",
+                            symbol,
+                            reason,
+                        )
+
+                    else:
+                        success = book.load_snapshot(snapshot)
+
+                        if success and book.state == "SYNCED":
+                            self.last_snapshot_at[symbol] = time.time()
+                            self.last_error[symbol] = None
+
+                            log.info(
+                                "Order book synchronised: %s update_id=%s",
+                                symbol,
+                                book.last_update_id,
+                            )
+                            return
+
+                        self.last_error[symbol] = (
+                            book.invalid_reason
+                            or "Snapshot bridge or subsequent sequence validation failed."
+                        )
 
                 except asyncio.CancelledError:
                     raise

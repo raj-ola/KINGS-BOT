@@ -352,3 +352,86 @@ def test_resynchronise_retries_after_failed_cycle_without_new_depth_event(
             controller.running = False
 
     asyncio.run(scenario())
+
+
+def test_resynchronise_waits_for_delayed_snapshot_bridge(monkeypatch):
+    class DelayedBridgeMarket:
+        def __init__(self):
+            self.controller = None
+            self.calls = 0
+            self.bridge_task = None
+
+        async def depth_snapshot(self, symbol, limit=1000):
+            self.calls += 1
+
+            async def publish_bridge():
+                await asyncio.sleep(0.02)
+                accepted = self.controller.books.get(symbol).buffer_event({
+                    "s": symbol,
+                    "U": 99,
+                    "u": 101,
+                    "pu": 98,
+                    "b": [["100", "2"]],
+                    "a": [["101", "3"]],
+                })
+                assert accepted
+
+            self.bridge_task = asyncio.create_task(publish_bridge())
+
+            return {
+                "lastUpdateId": 100,
+                "bids": [["99", "1"]],
+                "asks": [["102", "1"]],
+            }
+
+        async def close(self):
+            pass
+
+    async def scenario():
+        monkeypatch.setattr(
+            controller_module,
+            "MAX_RESYNC_ATTEMPTS",
+            1,
+        )
+        monkeypatch.setattr(
+            controller_module,
+            "SNAPSHOT_BRIDGE_WAIT_SECONDS",
+            0.2,
+        )
+        monkeypatch.setattr(
+            controller_module,
+            "SNAPSHOT_BRIDGE_POLL_SECONDS",
+            0.001,
+        )
+
+        market = DelayedBridgeMarket()
+        controller = OrderBookController(
+            stream_client=FakeStream(),
+            market_client=market,
+            startup_sync_timeout=0,
+        )
+        market.controller = controller
+        controller.running = True
+
+        symbol = SYMBOLS[0]
+
+        try:
+            await controller._resynchronise(symbol)
+
+            book = controller.books.get(symbol)
+
+            assert market.calls == 1
+            assert book.state == "SYNCED"
+            assert book.last_update_id == 101
+            assert controller.snapshot_attempts[symbol] == 1
+            assert controller.last_error[symbol] is None
+            assert market.bridge_task.done()
+        finally:
+            controller.running = False
+            if market.bridge_task is not None:
+                await asyncio.gather(
+                    market.bridge_task,
+                    return_exceptions=True,
+                )
+
+    asyncio.run(scenario())
