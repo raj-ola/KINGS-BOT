@@ -1,0 +1,278 @@
+﻿import asyncio
+import time
+
+from kings.models import SYMBOLS
+from kings.orderbook import OrderBookManager
+from kings.orderbook_controller import OrderBookController
+
+
+class FakeStream:
+    def __init__(self):
+        self.started = False
+        self.stopped = False
+
+    async def start(self):
+        self.started = True
+
+    async def get_event(self):
+        await asyncio.sleep(60)
+
+    def health(self):
+        return {"status": "FAKE"}
+
+    async def stop(self):
+        self.stopped = True
+
+
+class FakeMarket:
+    def __init__(self):
+        self.closed = False
+
+    async def depth_snapshot(self, symbol, limit=1000):
+        await asyncio.sleep(60)
+
+    async def close(self):
+        self.closed = True
+
+
+def make_synced_book(manager, symbol):
+    book = manager.get(symbol)
+    book.begin_sync()
+
+    accepted = book.buffer_event({
+        "s": symbol,
+        "U": 101,
+        "u": 101,
+        "pu": 100,
+        "b": [["100", "2"]],
+        "a": [["101", "3"]],
+    })
+    assert accepted
+
+    synced = book.load_snapshot({
+        "lastUpdateId": 100,
+        "bids": [["99", "1"]],
+        "asks": [["102", "1"]],
+    })
+    assert synced
+    assert book.state == "SYNCED"
+
+    return book
+
+
+def test_stale_monitor_invalidates_book_and_schedules_resync():
+    async def scenario():
+        manager = OrderBookManager()
+        stream = FakeStream()
+        market = FakeMarket()
+
+        controller = OrderBookController(
+            stream_client=stream,
+            market_client=market,
+            book_manager=manager,
+            stale_after=0.1,
+        )
+
+        symbol = SYMBOLS[0]
+        book = make_synced_book(manager, symbol)
+        book.last_update_time = time.monotonic() - 1
+
+        controller.running = True
+        scheduled = []
+        controller._schedule_resync = lambda value: scheduled.append(value)
+
+        task = asyncio.create_task(controller._monitor_staleness())
+
+        try:
+            await asyncio.sleep(0.15)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            controller.running = False
+
+        assert book.state == "INVALID"
+        assert "stale" in book.invalid_reason.lower()
+        assert symbol in scheduled
+
+    asyncio.run(scenario())
+
+
+def test_stale_monitor_leaves_fresh_book_unchanged():
+    async def scenario():
+        manager = OrderBookManager()
+        controller = OrderBookController(
+            stream_client=FakeStream(),
+            market_client=FakeMarket(),
+            book_manager=manager,
+            stale_after=1,
+        )
+
+        symbol = SYMBOLS[0]
+        book = make_synced_book(manager, symbol)
+
+        controller.running = True
+        scheduled = []
+        controller._schedule_resync = lambda value: scheduled.append(value)
+
+        task = asyncio.create_task(controller._monitor_staleness())
+
+        try:
+            await asyncio.sleep(0.05)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            controller.running = False
+
+        assert book.state == "SYNCED"
+        assert scheduled == []
+
+    asyncio.run(scenario())
+
+
+def test_controller_start_and_stop_clean_up_background_tasks():
+    async def scenario():
+        stream = FakeStream()
+        market = FakeMarket()
+
+        controller = OrderBookController(
+            stream_client=stream,
+            market_client=market,
+            stale_after=1,
+        )
+
+        await controller.start()
+
+        monitor = controller.monitor_task
+
+        assert stream.started
+        assert monitor is not None
+        assert not monitor.done()
+
+        await controller.stop()
+
+        assert monitor.done()
+        assert controller.monitor_task is None
+        assert controller.consumer_task is None
+        assert controller.resync_tasks == {}
+        assert stream.stopped
+        assert market.closed
+        assert not controller.running
+
+        for symbol in SYMBOLS:
+            assert controller.books.get(symbol).state == "INVALID"
+
+    asyncio.run(scenario())
+
+import pytest
+import kings.binance_streams as binance_streams_module
+import kings.orderbook_controller as controller_module
+from kings.binance_streams import BinanceStreamClient
+
+
+def test_stream_start_rolls_back_if_second_task_creation_fails(monkeypatch):
+    async def scenario():
+        client = BinanceStreamClient()
+        original_create_task = asyncio.create_task
+        created = []
+        calls = 0
+
+        def fail_second(coro, *, name=None, context=None):
+            nonlocal calls
+            calls += 1
+
+            if calls == 2:
+                coro.close()
+                raise RuntimeError("Simulated second task failure.")
+
+            task = original_create_task(
+                coro,
+                name=name,
+                context=context,
+            )
+            created.append(task)
+            return task
+
+        monkeypatch.setattr(
+            binance_streams_module.asyncio,
+            "create_task",
+            fail_second,
+        )
+
+        try:
+            with pytest.raises(RuntimeError):
+                await client.start()
+        finally:
+            monkeypatch.setattr(
+                binance_streams_module.asyncio,
+                "create_task",
+                original_create_task,
+            )
+
+        assert not client.running
+        assert client.tasks == []
+        assert len(created) == 1
+        assert created[0].done()
+        assert all(
+            state == "STOPPED"
+            for state in client.connection_state.values()
+        )
+
+    asyncio.run(scenario())
+
+
+def test_controller_start_rolls_back_if_monitor_creation_fails(monkeypatch):
+    async def scenario():
+        stream = FakeStream()
+        market = FakeMarket()
+
+        controller = OrderBookController(
+            stream_client=stream,
+            market_client=market,
+        )
+
+        original_create_task = asyncio.create_task
+        created = []
+        calls = 0
+
+        def fail_second(coro, *, name=None, context=None):
+            nonlocal calls
+            calls += 1
+
+            if calls == 2:
+                coro.close()
+                raise RuntimeError("Simulated monitor task failure.")
+
+            task = original_create_task(
+                coro,
+                name=name,
+                context=context,
+            )
+            created.append(task)
+            return task
+
+        monkeypatch.setattr(
+            controller_module.asyncio,
+            "create_task",
+            fail_second,
+        )
+
+        try:
+            with pytest.raises(RuntimeError):
+                await controller.start()
+        finally:
+            monkeypatch.setattr(
+                controller_module.asyncio,
+                "create_task",
+                original_create_task,
+            )
+
+        assert stream.started
+        assert stream.stopped
+        assert not controller.running
+        assert controller.consumer_task is None
+        assert controller.monitor_task is None
+        assert controller.resync_tasks == {}
+        assert len(created) == 1
+        assert created[0].done()
+
+    asyncio.run(scenario())

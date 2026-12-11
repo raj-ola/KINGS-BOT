@@ -17,6 +17,28 @@ class BinanceFuturesClient:
         r.raise_for_status()
         return float(r.json()["price"])
 
+    async def depth_snapshot(self, symbol: str, limit: int = 1000) -> dict:
+        """Fetch a USD-M Futures depth snapshot for local book synchronisation."""
+        self._check_symbol(symbol)
+
+        if limit not in (5, 10, 20, 50, 100, 500, 1000):
+            raise ValueError("Unsupported Binance depth snapshot limit.")
+
+        response = await self.client.get(
+            f"{self.base}/fapi/v1/depth",
+            params={"symbol": symbol, "limit": limit},
+        )
+        response.raise_for_status()
+        snapshot = response.json()
+
+        if not isinstance(snapshot, dict) or "lastUpdateId" not in snapshot:
+            raise ValueError("Invalid Binance depth snapshot response.")
+
+        if not isinstance(snapshot.get("bids"), list) or not isinstance(snapshot.get("asks"), list):
+            raise ValueError("Binance depth snapshot is missing bids or asks.")
+
+        return snapshot
+
     async def candles_4h(self, symbol: str, limit: int = 180) -> list[Candle]:
         self._check_symbol(symbol)
         r = await self.client.get(f"{self.base}/fapi/v1/klines",
