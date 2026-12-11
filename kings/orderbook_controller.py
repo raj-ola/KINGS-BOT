@@ -14,6 +14,9 @@ SNAPSHOT_LIMIT = 1000
 STALE_AFTER_SECONDS = 5
 RESYNC_DELAY_SECONDS = 1
 MAX_RESYNC_ATTEMPTS = 5
+RESYNC_RETRY_DELAY_SECONDS = 5
+STARTUP_SYNC_TIMEOUT_SECONDS = 15
+STARTUP_SYNC_POLL_SECONDS = 0.1
 
 
 class OrderBookController:
@@ -28,12 +31,16 @@ class OrderBookController:
         market_client=None,
         book_manager=None,
         stale_after=STALE_AFTER_SECONDS,
+        startup_sync_timeout=STARTUP_SYNC_TIMEOUT_SECONDS,
     ):
         self.stream = stream_client or BinanceStreamClient()
         self.market = market_client or BinanceFuturesClient()
         self.books = book_manager or OrderBookManager()
 
         self.stale_after = stale_after
+        self.startup_sync_timeout = max(0.0, float(startup_sync_timeout))
+        self.startup_sync_complete = False
+        self.startup_sync_timed_out = False
         self.running = False
         self.consumer_task = None
         self.monitor_task = None
@@ -54,6 +61,8 @@ class OrderBookController:
             return
 
         self.running = True
+        self.startup_sync_complete = False
+        self.startup_sync_timed_out = False
 
         try:
             await self.stream.start()
@@ -70,6 +79,8 @@ class OrderBookController:
 
             for symbol in SYMBOLS:
                 self._schedule_resync(symbol)
+
+            await self._wait_for_initial_sync()
 
         except BaseException:
             self.running = False
@@ -104,6 +115,42 @@ class OrderBookController:
             raise
 
         log.info("KINGS order-book controller started.")
+
+    async def _wait_for_initial_sync(self):
+        """Wait briefly for both books, without blocking startup indefinitely."""
+        deadline = time.monotonic() + self.startup_sync_timeout
+        pending = list(SYMBOLS)
+
+        while self.running:
+            pending = [
+                symbol
+                for symbol in SYMBOLS
+                if not self._check_staleness(symbol)
+            ]
+
+            if not pending:
+                self.startup_sync_complete = True
+                log.info("Initial order books are synchronised and fresh.")
+                return
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+
+            await asyncio.sleep(
+                min(STARTUP_SYNC_POLL_SECONDS, remaining)
+            )
+
+        self.startup_sync_timed_out = bool(pending)
+
+        if pending:
+            log.warning(
+                "Initial order-book synchronisation timed out after "
+                "%.1f seconds. Continuing technical scans without live "
+                "liquidity for: %s",
+                self.startup_sync_timeout,
+                ", ".join(pending),
+            )
 
     async def _consume_events(self):
         while self.running:
@@ -175,70 +222,87 @@ class OrderBookController:
     async def _resynchronise(self, symbol):
         book = self.books.get(symbol)
 
-        for attempt in range(1, MAX_RESYNC_ATTEMPTS + 1):
-            if not self.running:
-                return
-
-            # Reopen buffering after an invalid snapshot while preserving
-            # events already buffered during an ongoing sync attempt.
-            book.begin_sync()
-
-            self.snapshot_attempts[symbol] += 1
-
-            try:
-                # Events continue to arrive and are buffered while
-                # the REST snapshot is being retrieved.
-                snapshot = await self.market.depth_snapshot(
-                    symbol,
-                    limit=SNAPSHOT_LIMIT,
-                )
-
+        # Keep retrying while the controller is running. A failed cycle must
+        # not depend on another incoming depth event to trigger recovery.
+        while self.running:
+            for attempt in range(1, MAX_RESYNC_ATTEMPTS + 1):
                 if not self.running:
                     return
 
-                success = book.load_snapshot(snapshot)
+                # Reopen buffering after an invalid snapshot while preserving
+                # events already buffered during an ongoing sync attempt.
+                book.begin_sync()
+                self.snapshot_attempts[symbol] += 1
 
-                if success and book.state == "SYNCED":
-                    self.last_snapshot_at[symbol] = time.time()
-                    self.last_error[symbol] = None
-
-                    log.info(
-                        "Order book synchronised: %s update_id=%s",
+                try:
+                    # Depth events continue to arrive and buffer during REST.
+                    snapshot = await self.market.depth_snapshot(
                         symbol,
-                        book.last_update_id,
+                        limit=SNAPSHOT_LIMIT,
                     )
-                    return
 
-                self.last_error[symbol] = (
-                    "Snapshot did not bridge buffered depth events."
-                )
+                    if not self.running:
+                        return
 
-            except asyncio.CancelledError:
-                raise
+                    success = book.load_snapshot(snapshot)
 
-            except Exception as exc:
-                self.last_error[symbol] = (
-                    f"{type(exc).__name__}: {exc}"
-                )
-                log.exception(
-                    "Order-book snapshot failed for %s",
-                    symbol,
-                )
+                    if success and book.state == "SYNCED":
+                        self.last_snapshot_at[symbol] = time.time()
+                        self.last_error[symbol] = None
 
-            if attempt < MAX_RESYNC_ATTEMPTS:
-                await asyncio.sleep(
-                    RESYNC_DELAY_SECONDS * attempt
-                )
+                        log.info(
+                            "Order book synchronised: %s update_id=%s",
+                            symbol,
+                            book.last_update_id,
+                        )
+                        return
 
-        # Never expose a book that could not be synchronised.
-        book.invalidate(
-            self.last_error[symbol] or "Snapshot synchronisation failed."
-        )
+                    self.last_error[symbol] = (
+                        "Snapshot did not bridge buffered depth events."
+                    )
 
-        log.error(
-            "Order book remains unavailable: %s",
-            symbol,
-        )
+                except asyncio.CancelledError:
+                    raise
+
+                except Exception as exc:
+                    self.last_error[symbol] = (
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                    # Individual transient failures are kept out of the
+                    # error log. The exhausted retry cycle is logged below.
+                    log.debug(
+                        "Order-book snapshot attempt %s/%s failed for %s: %s",
+                        attempt,
+                        MAX_RESYNC_ATTEMPTS,
+                        symbol,
+                        exc,
+                    )
+
+                if attempt < MAX_RESYNC_ATTEMPTS:
+                    await asyncio.sleep(
+                        RESYNC_DELAY_SECONDS * attempt
+                    )
+
+            if not self.running:
+                return
+
+            # Never expose a book that could not be synchronised.
+            reason = (
+                self.last_error[symbol]
+                or "Snapshot synchronisation failed."
+            )
+            book.invalidate(reason)
+
+            log.warning(
+                "Order book remains unavailable: %s. "
+                "Retrying a fresh snapshot cycle in %.1f seconds. "
+                "Reason: %s",
+                symbol,
+                RESYNC_RETRY_DELAY_SECONDS,
+                reason,
+            )
+
+            await asyncio.sleep(RESYNC_RETRY_DELAY_SECONDS)
 
     async def _monitor_staleness(self):
         interval = min(1.0, max(0.1, self.stale_after / 2))
@@ -312,6 +376,8 @@ class OrderBookController:
     def health(self):
         result = {
             "running": self.running,
+            "startup_sync_complete": self.startup_sync_complete,
+            "startup_sync_timed_out": self.startup_sync_timed_out,
             "symbols": {},
         }
 

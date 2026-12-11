@@ -138,9 +138,12 @@ def test_controller_start_and_stop_clean_up_background_tasks():
             stream_client=stream,
             market_client=market,
             stale_after=1,
+            startup_sync_timeout=0.01,
         )
 
         await controller.start()
+        assert controller.startup_sync_timed_out
+        assert not controller.startup_sync_complete
 
         monitor = controller.monitor_task
 
@@ -274,5 +277,78 @@ def test_controller_start_rolls_back_if_monitor_creation_fails(monkeypatch):
         assert controller.resync_tasks == {}
         assert len(created) == 1
         assert created[0].done()
+
+    asyncio.run(scenario())
+
+
+def test_resynchronise_retries_after_failed_cycle_without_new_depth_event(
+    monkeypatch,
+):
+    class RecoveringMarket:
+        def __init__(self):
+            self.calls = 0
+            self.controller = None
+
+        async def depth_snapshot(self, symbol, limit=1000):
+            self.calls += 1
+
+            if self.calls == 1:
+                raise RuntimeError("Simulated temporary snapshot failure.")
+
+            book = self.controller.books.get(symbol)
+            accepted = book.buffer_event({
+                "s": symbol,
+                "U": 99,
+                "u": 101,
+                "pu": 98,
+                "b": [["100", "2"]],
+                "a": [["101", "3"]],
+            })
+            assert accepted
+
+            return {
+                "lastUpdateId": 100,
+                "bids": [["99", "1"]],
+                "asks": [["102", "1"]],
+            }
+
+        async def close(self):
+            pass
+
+    async def scenario():
+        monkeypatch.setattr(
+            controller_module,
+            "MAX_RESYNC_ATTEMPTS",
+            1,
+        )
+        monkeypatch.setattr(
+            controller_module,
+            "RESYNC_RETRY_DELAY_SECONDS",
+            0.001,
+        )
+
+        market = RecoveringMarket()
+        controller = OrderBookController(
+            stream_client=FakeStream(),
+            market_client=market,
+            startup_sync_timeout=0,
+        )
+        market.controller = controller
+        controller.running = True
+
+        symbol = SYMBOLS[0]
+
+        try:
+            # No new stream event schedules this recovery. The controller
+            # must start its next retry cycle independently.
+            await controller._resynchronise(symbol)
+
+            book = controller.books.get(symbol)
+            assert market.calls == 2
+            assert controller.snapshot_attempts[symbol] == 2
+            assert book.state == "SYNCED"
+            assert controller.last_error[symbol] is None
+        finally:
+            controller.running = False
 
     asyncio.run(scenario())
