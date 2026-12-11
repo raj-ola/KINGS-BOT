@@ -35,17 +35,21 @@ async def scheduler():
 async def lifespan(app: FastAPI):
     global scheduler_task
 
+    await manager.start()
     scheduler_task = asyncio.create_task(scheduler())
 
     try:
         yield
     finally:
-        scheduler_task.cancel()
+        if scheduler_task is not None:
+            scheduler_task.cancel()
 
-        try:
-            await scheduler_task
-        except asyncio.CancelledError:
-            pass
+            try:
+                await scheduler_task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                scheduler_task = None
 
         await manager.close()
 
@@ -111,6 +115,7 @@ async def health():
         "status": "ok",
         "service": "kings-v1",
         "last_scan": manager.last_scan,
+        "orderbook": manager.orderbook_health(),
     }
 
 

@@ -7,12 +7,14 @@ from .market_data import BinanceFuturesClient
 from .strategy import analyze
 from .storage import Store
 from .notifications import notify
+from .orderbook_controller import OrderBookController
+from .liquidity import assess_liquidity
 
 log = logging.getLogger("kings")
 
 
-def fmt_candidate(candidate):
-    return (
+def fmt_candidate(candidate, liquidity=None):
+    message = (
         f"KINGS SIGNAL - {candidate.symbol} {candidate.side}\n"
         f"Method: {candidate.method} | Grade: {candidate.grade}\n"
         f"Entry zone: {candidate.entry_low} - {candidate.entry_high}\n"
@@ -24,6 +26,16 @@ def fmt_candidate(candidate):
         "Manual execution only; no order was placed."
     )
 
+    if liquidity is not None:
+        message += (
+            f"\nVisible liquidity: {liquidity.get('status', 'UNAVAILABLE')}"
+            f" | Imbalance: {liquidity.get('imbalance')}"
+            f" | Spread (bps): {liquidity.get('spread_bps')}"
+            f"\nLiquidity note: {liquidity.get('reason')}"
+        )
+
+    return message
+
 
 class KingsManager:
     def __init__(self):
@@ -31,6 +43,32 @@ class KingsManager:
         self.store = Store()
         self.last_scan = None
         self._last_review_fingerprint = {}
+        self.orderbook = OrderBookController()
+        self.orderbook_started = False
+        self.orderbook_start_error = None
+
+    async def start(self):
+        if self.orderbook_started:
+            return True
+        try:
+            await self.orderbook.start()
+            self.orderbook_started = True
+            self.orderbook_start_error = None
+            return True
+        except Exception as exc:
+            self.orderbook_started = False
+            self.orderbook_start_error = f"{type(exc).__name__}: {exc}"
+            log.exception("Order-book startup failed; technical scanning remains available.")
+            return False
+
+    def orderbook_health(self):
+        try:
+            result = self.orderbook.health()
+        except Exception as exc:
+            result = {"running": False, "error": f"{type(exc).__name__}: {exc}"}
+        if self.orderbook_start_error:
+            result["startup_error"] = self.orderbook_start_error
+        return result
 
     async def scan(self):
         started = utc_now()
@@ -50,6 +88,36 @@ class KingsManager:
 
                     candidates, context = analyze(symbol, candles, price)
 
+                    book = None
+                    depth = None
+                    try:
+                        book = self.orderbook.get_book(symbol)
+                        depth = self.orderbook.get_depth(symbol, percent=0.5)
+                    except Exception:
+                        log.exception("Liquidity retrieval failed for %s", symbol)
+
+                    liquidity_assessments = []
+                    for candidate in candidates:
+                        try:
+                            liquidity = assess_liquidity(candidate, book, depth)
+                        except Exception as exc:
+                            log.exception(
+                                "Liquidity assessment failed for %s; "
+                                "preserving technical signal.",
+                                candidate.symbol,
+                            )
+                            liquidity = {
+                                "status": "UNAVAILABLE",
+                                "imbalance": None,
+                                "spread_bps": None,
+                                "reason": (
+                                    "Liquidity assessment failed: "
+                                    f"{type(exc).__name__}."
+                                ),
+                            }
+
+                        liquidity_assessments.append(liquidity)
+
                     summary["symbols"][symbol] = {
                         "price": price,
                         "context": context,
@@ -57,12 +125,17 @@ class KingsManager:
                             candidate.to_dict()
                             for candidate in candidates
                         ],
+                        "liquidity": {
+                            "book": book,
+                            "depth": depth,
+                            "assessments": liquidity_assessments,
+                        },
                     }
 
-                    for candidate in candidates:
+                    for candidate, liquidity in zip(candidates, liquidity_assessments):
                         if self.store.add_signal(candidate):
                             summary["new_signals"] += 1
-                            await notify(fmt_candidate(candidate))
+                            await notify(fmt_candidate(candidate, liquidity))
 
                 except Exception as exc:
                     log.exception("Scan failed for %s", symbol)
@@ -271,6 +344,12 @@ class KingsManager:
 
     async def close(self):
         try:
-            await self.client.close()
+            await self.orderbook.stop()
+        except Exception:
+            log.exception("Order-book controller shutdown failed.")
         finally:
-            self.store.close()
+            self.orderbook_started = False
+            try:
+                await self.client.close()
+            finally:
+                self.store.close()
