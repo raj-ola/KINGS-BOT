@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import time
 
 from kings.models import SYMBOLS
@@ -41,9 +41,9 @@ def make_synced_book(manager, symbol):
 
     accepted = book.buffer_event({
         "s": symbol,
-        "U": 101,
+        "U": 99,
         "u": 101,
-        "pu": 100,
+        "pu": 98,
         "b": [["100", "2"]],
         "a": [["101", "3"]],
     })

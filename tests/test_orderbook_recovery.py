@@ -1,4 +1,4 @@
-﻿from kings.orderbook import LocalOrderBook
+from kings.orderbook import LocalOrderBook
 
 
 def make_event(first, final, previous):
@@ -40,7 +40,7 @@ def test_recovery_snapshot_can_resynchronise_after_gap():
     assert book.state == "INVALID"
 
     book.begin_sync()
-    assert book.buffer_event(make_event(101, 102, 100))
+    assert book.buffer_event(make_event(99, 102, 98))
 
     assert book.load_snapshot(make_snapshot())
     assert book.state == "SYNCED"

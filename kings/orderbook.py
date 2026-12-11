@@ -122,8 +122,8 @@ class LocalOrderBook:
         buffered = list(self.buffer)
         self.buffer.clear()
 
-        # Binance requires the first event to cover lastUpdateId + 1.
-        bridge_id = update_id + 1
+        # USD-M Futures permits the first event to cover lastUpdateId inclusively.
+        bridge_id = update_id
 
         buffered = [
             event for event in buffered
@@ -133,7 +133,9 @@ class LocalOrderBook:
         first_index = None
 
         for index, event in enumerate(buffered):
-            if event["U"] <= bridge_id <= event["u"]:
+            covers_snapshot = event["U"] <= bridge_id <= event["u"]
+
+            if covers_snapshot:
                 first_index = index
                 break
 

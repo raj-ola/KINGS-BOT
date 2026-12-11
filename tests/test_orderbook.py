@@ -1,4 +1,4 @@
-﻿from kings.orderbook import LocalOrderBook, OrderBookManager
+from kings.orderbook import LocalOrderBook, OrderBookManager
 
 
 def snapshot(update_id=100):
@@ -117,3 +117,22 @@ def test_manager_health_lists_both_symbols():
     assert set(health) == {"NEARUSDT", "AAVEUSDT"}
     assert health["NEARUSDT"]["state"] == "SYNCING"
     assert health["AAVEUSDT"]["state"] == "SYNCING"
+
+
+def test_usdm_futures_snapshot_bridge_includes_last_update_id():
+    book = LocalOrderBook("NEARUSDT")
+    book.buffer_event(event(99, 100, 98, bids=[["100", "7"]]))
+
+    assert book.load_snapshot(snapshot(update_id=100)) is True
+    assert book.state == "SYNCED"
+    assert book.last_update_id == 100
+    assert book.bids[100.0] == 7.0
+
+
+def test_usdm_futures_snapshot_bridge_rejects_nonoverlap_even_when_pu_matches():
+    book = LocalOrderBook("NEARUSDT")
+    book.buffer_event(event(101, 101, 100, bids=[["100", "7"]]))
+
+    assert book.load_snapshot(snapshot(update_id=100)) is False
+    assert book.state == "SYNCING"
+    assert book.last_update_id == 100
