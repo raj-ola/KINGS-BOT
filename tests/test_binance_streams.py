@@ -3,6 +3,7 @@
 import pytest
 
 from kings.binance_streams import BinanceStreamClient
+import kings.binance_streams as binance_streams_module
 
 
 def test_public_route_contains_only_order_book_streams():
@@ -132,3 +133,82 @@ def test_health_reports_feed_state():
     assert health["feeds"]["public"]["state"] == "STOPPED"
     assert health["feeds"]["market"]["state"] == "STOPPED"
     assert health["dropped_events"] == 0
+
+
+def test_public_stream_reconnects_after_connection_drop(monkeypatch):
+    class FakeWebSocket:
+        def __init__(self, fail_once):
+            self.fail_once = fail_once
+
+        async def recv(self):
+            if self.fail_once:
+                self.fail_once = False
+                raise OSError("Simulated WebSocket interruption.")
+
+            await asyncio.Future()
+
+    class FakeConnection:
+        def __init__(self, websocket):
+            self.websocket = websocket
+
+        async def __aenter__(self):
+            return self.websocket
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return False
+
+    async def run():
+        calls = []
+
+        def fake_connect(url, **kwargs):
+            calls.append(url)
+            return FakeConnection(
+                FakeWebSocket(fail_once=(len(calls) == 1))
+            )
+
+        monkeypatch.setattr(
+            binance_streams_module,
+            "connect",
+            fake_connect,
+        )
+        monkeypatch.setattr(
+            binance_streams_module,
+            "RECONNECT_MIN_SECONDS",
+            0.001,
+        )
+
+        client = BinanceStreamClient()
+        client.running = True
+
+        task = asyncio.create_task(
+            client._connection_loop("public")
+        )
+
+        try:
+            deadline = asyncio.get_running_loop().time() + 2
+
+            while not (
+                len(calls) >= 2
+                and client.connection_state["public"] == "CONNECTED"
+            ):
+                if task.done():
+                    await task
+
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise AssertionError(
+                        "Public stream did not reconnect within two seconds."
+                    )
+
+                await asyncio.sleep(0.005)
+
+            assert len(calls) == 2
+            assert client.reconnect_counts["public"] == 1
+            assert client.connection_state["public"] == "CONNECTED"
+            assert all("/public/stream?" in url for url in calls)
+
+        finally:
+            client.running = False
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
