@@ -25,7 +25,11 @@ ALLOWED_EVENTS = {
     "TP3_PARTIAL_CONFIRMED",
     "FULL_TP_CONFIRMED",
     "CLOSED",
+    "STOP_REVISED",
+    "BREAKEVEN_PROTECTION_SET",
 }
+
+STOP_UPDATE_EVENTS = {"STOP_REVISED", "BREAKEVEN_PROTECTION_SET"}
 
 ACTIVE_LIFECYCLES = {"ACTIVE", "WATCHING"}
 TERMINAL_LIFECYCLES = {"INVALIDATED", "EXPIRED"}
@@ -1316,6 +1320,7 @@ class Store:
         changed = {
             "invalidated": 0,
             "expired": 0,
+            "events": [],
         }
 
         with self.lock:
@@ -1444,6 +1449,18 @@ class Store:
                         changed["invalidated"] += 1
                     else:
                         changed["expired"] += 1
+                    changed["events"].append({
+                        "signal_id": int(row["id"]),
+                        "symbol": row["symbol"],
+                        "side": row["side"],
+                        "method": row["method"],
+                        "generation": int(row["generation"] or 1),
+                        "revision": int(row["revision"] or 1),
+                        "event_type": event_type,
+                        "lifecycle_status": new_status,
+                        "price": float(price),
+                        "notes": notes,
+                    })
 
                 self.db.commit()
                 return changed
@@ -1472,6 +1489,14 @@ class Store:
             )
             self.db.commit()
             return cursor.rowcount == 1
+
+    def has_market_touch(self, owner_type, owner_id, generation, event_type):
+        with self.lock:
+            return self.db.execute(
+                "SELECT 1 FROM market_touch_events WHERE owner_type=? "
+                "AND owner_id=? AND generation=? AND event_type=?",
+                (owner_type, int(owner_id), int(generation or 1), event_type),
+            ).fetchone() is not None
 
     def claim_notification(self, dedupe_key, stale_after_seconds=300):
         """Claim a notification unless it was already delivered recently."""
@@ -1574,6 +1599,20 @@ class Store:
             """, (canonical_id,)).fetchall()
 
             return [dict(event) for event in events]
+
+    def recent_signal_events(self, limit=50):
+        """Return recent lifecycle and revision events with signal context."""
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT e.*, s.symbol, s.side, s.method,
+                       s.lifecycle_status AS current_lifecycle_status
+                FROM signal_events AS e
+                JOIN signals AS s ON s.id=e.signal_id
+                WHERE s.lifecycle_status != 'SUPERSEDED'
+                ORDER BY e.id DESC
+                LIMIT ?
+            """, (max(1, min(int(limit), 200)),)).fetchall()
+            return [dict(row) for row in rows]
 
     def add_trade(self, data):
         validate_trade(
@@ -1693,6 +1732,9 @@ class Store:
                     "Event quantity must be a positive finite number."
                 )
 
+        if event_type in STOP_UPDATE_EVENTS and price is None:
+            raise ValueError("A stop update requires the new stop price.")
+
         partial_event = event_type == "PARTIAL_EXIT_CONFIRMED" or event_type.endswith("_PARTIAL_CONFIRMED")
         if partial_event:
             if price is None or quantity is None:
@@ -1716,7 +1758,16 @@ class Store:
                 if trade["status"] != "OPEN":
                     raise ValueError("Trade is already closed.")
 
-                if partial_event:
+                if event_type in STOP_UPDATE_EVENTS:
+                    if event_type == "BREAKEVEN_PROTECTION_SET" and not math.isclose(
+                        float(price), float(trade["entry_price"]), rel_tol=1e-8, abs_tol=1e-8
+                    ):
+                        raise ValueError("Breakeven protection must be set at the confirmed entry price.")
+                    self.db.execute(
+                        "UPDATE trades SET stop_price=?, updated_at=? WHERE id=?",
+                        (float(price), utc_now(), trade_id),
+                    )
+                elif partial_event:
                     remaining = trade["remaining_quantity"]
 
                     if remaining is None:
@@ -1787,7 +1838,7 @@ class Store:
                         trade_id,
                     ))
 
-                self.db.execute("""
+                cursor = self.db.execute("""
                     INSERT INTO trade_events
                     (trade_id,event_type,price,quantity,notes,created_at)
                     VALUES(?,?,?,?,?,?)
@@ -1801,6 +1852,7 @@ class Store:
                 ))
 
                 self.db.commit()
+                return int(cursor.lastrowid)
 
             except Exception:
                 self.db.rollback()
@@ -1827,60 +1879,151 @@ class Store:
         return "WIN" if favorable else "LOSS"
 
     def performance(self):
-        """Return database-derived outcomes and breakdowns by symbol, side and engine."""
+        """Return resolved signal outcomes and confirmed trade accounting."""
         with self.lock:
             rows = self.db.execute(
-                "SELECT * FROM trades WHERE status='CLOSED' ORDER BY id"
+                "SELECT * FROM trades ORDER BY id"
             ).fetchall()
             lifecycle = self.db.execute(
-                "SELECT lifecycle_status, COUNT(*) AS n FROM signals "
+                "SELECT * FROM signals "
                 "WHERE lifecycle_status IN ('INVALIDATED','EXPIRED') "
-                "GROUP BY lifecycle_status"
             ).fetchall()
-        records = [dict(row) for row in rows]
-        lifecycle_counts = {row["lifecycle_status"].lower(): row["n"] for row in lifecycle}
-        classified = [row for row in records if row.get("outcome") in {"WIN", "LOSS", "BREAKEVEN"}]
-        wins = sum(row["outcome"] == "WIN" for row in classified)
-        losses = sum(row["outcome"] == "LOSS" for row in classified)
-        invalid = sum(row.get("outcome") == "INVALID" for row in records)
-        invalidated = int(lifecycle_counts.get("invalidated", 0))
-        expired = int(lifecycle_counts.get("expired", 0))
-        invalid_total = invalidated + expired
-        breakeven_count = sum(row["outcome"] == "BREAKEVEN" for row in classified)
-        total = wins + losses + breakeven_count + invalid_total
+            partial_exits = self.db.execute(
+                "SELECT COUNT(*) AS n FROM trade_events "
+                "WHERE event_type IN ('PARTIAL_EXIT_CONFIRMED', "
+                "'TP1_PARTIAL_CONFIRMED','TP2_PARTIAL_CONFIRMED',"
+                "'TP3_PARTIAL_CONFIRMED')"
+            ).fetchone()["n"]
 
-        def rates(items):
-            count = len(items)
-            valid = [item for item in items if item.get("outcome") in {"WIN", "LOSS", "BREAKEVEN"}]
-            denominator = len(valid)
+        records = [dict(row) for row in rows]
+        resolved_trades = [
+            row for row in records
+            if row.get("status") == "CLOSED"
+            and row.get("outcome") in {"WIN", "LOSS", "BREAKEVEN"}
+        ]
+        wins = sum(row["outcome"] == "WIN" for row in resolved_trades)
+        sl_losses = sum(row["outcome"] == "LOSS" for row in resolved_trades)
+        breakeven = sum(row["outcome"] == "BREAKEVEN" for row in resolved_trades)
+        invalidated = sum(row["lifecycle_status"] == "INVALIDATED" for row in lifecycle)
+        expired = sum(row["lifecycle_status"] == "EXPIRED" for row in lifecycle)
+        invalid_total = invalidated + expired
+        total = wins + sl_losses + breakeven + invalid_total
+
+        def new_bucket():
             return {
-                "trades": count,
-                "wins": sum(item.get("outcome") == "WIN" for item in valid),
-                "losses": sum(item.get("outcome") == "LOSS" for item in valid),
-                "breakeven": sum(item.get("outcome") == "BREAKEVEN" for item in valid),
-                "win_rate": (sum(item.get("outcome") == "WIN" for item in valid) / denominator * 100) if denominator else 0.0,
-                "loss_rate": (sum(item.get("outcome") == "LOSS" for item in valid) / denominator * 100) if denominator else 0.0,
-                "breakeven_rate": (sum(item.get("outcome") == "BREAKEVEN" for item in valid) / denominator * 100) if denominator else 0.0,
+                "wins": 0, "losses": 0, "breakeven": 0,
+                "invalidated": 0, "expired": 0,
+                "confirmed_trades": 0, "open_positions": 0,
+                "closed_positions": 0, "partial_exits": 0,
+                "realized_gross_pnl": 0.0,
             }
 
-        groups = {}
-        for key in ("symbol", "side", "engine"):
-            values = {}
-            for item in records:
-                label = item.get(key) or "UNKNOWN"
-                values.setdefault(label, []).append(item)
-            groups[key] = {label: rates(items) for label, items in values.items()}
+        groups = {key: {} for key in ("symbol", "side", "engine")}
+
+        def group_for(key, value):
+            label = str(value or "UNKNOWN")
+            return groups[key].setdefault(label, new_bucket())
+
+        trade_to_groups = {}
+        for record in records:
+            engine = record.get("engine") or "UNKNOWN"
+            dimensions = {
+                "symbol": record.get("symbol"),
+                "side": record.get("side"),
+                "engine": engine,
+            }
+            trade_to_groups[record["id"]] = dimensions
+            for key, value in dimensions.items():
+                bucket = group_for(key, value)
+                bucket["confirmed_trades"] += 1
+                if record.get("status") == "OPEN":
+                    bucket["open_positions"] += 1
+                elif record.get("status") == "CLOSED":
+                    bucket["closed_positions"] += 1
+                bucket["realized_gross_pnl"] += float(record.get("realized_pnl") or 0.0)
+                if record.get("outcome") == "WIN":
+                    bucket["wins"] += 1
+                elif record.get("outcome") == "LOSS":
+                    bucket["losses"] += 1
+                elif record.get("outcome") == "BREAKEVEN":
+                    bucket["breakeven"] += 1
+
+        with self.lock:
+            partial_rows = self.db.execute("""
+                SELECT t.id, t.symbol, t.side, t.engine, t.source_signal_id
+                FROM trade_events AS e JOIN trades AS t ON t.id=e.trade_id
+                WHERE e.event_type IN ('PARTIAL_EXIT_CONFIRMED',
+                    'TP1_PARTIAL_CONFIRMED','TP2_PARTIAL_CONFIRMED',
+                    'TP3_PARTIAL_CONFIRMED')
+            """).fetchall()
+            signal_engine_rows = self.db.execute(
+                "SELECT id, symbol, side, method, payload, lifecycle_status "
+                "FROM signals WHERE lifecycle_status IN ('INVALIDATED','EXPIRED')"
+            ).fetchall()
+
+        for row in partial_rows:
+            for key, value in trade_to_groups.get(row["id"], {}).items():
+                group_for(key, value)["partial_exits"] += 1
+
+        for signal in signal_engine_rows:
+            try:
+                payload = json.loads(signal["payload"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                payload = {}
+            engine = payload.get("engine")
+            if not engine:
+                engine = "4H" if str(signal["method"] or "").startswith("4H") else "SWING"
+            dimensions = {
+                "symbol": signal["symbol"],
+                "side": signal["side"],
+                "engine": engine,
+            }
+            for key, value in dimensions.items():
+                group_for(key, value)["invalidated" if signal["lifecycle_status"] == "INVALIDATED" else "expired"] += 1
+
+        def finalize(bucket):
+            denominator = (
+                bucket["wins"] + bucket["losses"] + bucket["breakeven"]
+                + bucket["invalidated"] + bucket["expired"]
+            )
+            invalid_count = bucket["invalidated"] + bucket["expired"]
+            loss_count = bucket["losses"] + bucket["breakeven"]
+            return {
+                **bucket,
+                "trades": bucket["wins"] + bucket["losses"] + bucket["breakeven"],
+                "resolved_outcomes": denominator,
+                "loss_count": loss_count,
+                "invalid": invalid_count,
+                "win_rate": bucket["wins"] / denominator * 100 if denominator else 0.0,
+                "loss_rate": loss_count / denominator * 100 if denominator else 0.0,
+                "breakeven_rate": bucket["breakeven"] / denominator * 100 if denominator else 0.0,
+                "invalid_rate": invalid_count / denominator * 100 if denominator else 0.0,
+            }
+
+        groups = {key: {label: finalize(bucket) for label, bucket in values.items()}
+                  for key, values in groups.items()}
+        closed_count = sum(record.get("status") == "CLOSED" for record in records)
+        open_count = sum(record.get("status") == "OPEN" for record in records)
+        gross_pnl = sum(float(row.get("realized_pnl") or 0.0) for row in records)
+        loss_count = sl_losses + breakeven
         return {
-            "trades": len(classified),
+            "trades": len(resolved_trades),
+            "confirmed_trades": len(records),
+            "open_positions": open_count,
+            "closed_positions": closed_count,
+            "partial_exits": int(partial_exits),
             "opportunities": total,
+            "resolved_outcomes": total,
             "wins": wins,
-            "losses": losses,
-            "breakeven": breakeven_count,
-            "invalid": invalid,
+            "losses": sl_losses,
+            "loss_count": loss_count,
+            "breakeven": breakeven,
+            "invalid": invalid_total,
             "win_rate": wins / total * 100 if total else 0.0,
-            "loss_rate": losses / total * 100 if total else 0.0,
-            "breakeven_rate": breakeven_count / total * 100 if total else 0.0,
-            "realized_pnl": sum(float(row.get("realized_pnl") or 0.0) for row in records),
+            "loss_rate": loss_count / total * 100 if total else 0.0,
+            "breakeven_rate": breakeven / total * 100 if total else 0.0,
+            "realized_gross_pnl": gross_pnl,
+            "realized_pnl": gross_pnl,
             "invalidated": invalidated,
             "expired": expired,
             "invalid_rate": invalid_total / total * 100 if total else 0.0,

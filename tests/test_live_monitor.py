@@ -32,8 +32,43 @@ async def test_live_stream_signal_entry_touch_notifies_once(tmp_path, monkeypatc
         await manager._on_market_event(event)
         await manager._on_market_event(event)
         assert len(sent) == 1
-        assert "ENTRY_ZONE_TOUCH" in sent[0]
-        assert "not proof of order fill" in sent[0]
+        assert "ENTRY ZONE TOUCHED · OBSERVED" in sent[0]
+        assert "no fill is inferred" in sent[0]
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_each_signal_lifecycle_touch_is_a_separate_notification(tmp_path, monkeypatch):
+    store = Store(tmp_path / "separate-lifecycle-messages.sqlite3")
+    sent = []
+
+    async def fake_notify(message):
+        sent.append(message)
+        return True
+
+    monkeypatch.setattr("kings.manager.notify", fake_notify)
+    first = signal_payload()
+    second = signal_payload()
+    second.update({
+        "entry_low": 10.2, "entry_high": 11.2,
+        "structural_invalidation": 9.2, "stop": 9.2,
+        "setup_level": 10.7,
+    })
+    store.add_signal(first)
+    store.add_signal(second)
+    manager = KingsManager.__new__(KingsManager)
+    manager.store = store
+    try:
+        await manager._on_market_event({
+            "symbol": "NEARUSDT",
+            "payload": {"e": "markPriceUpdate", "p": "10.5"},
+        })
+        assert len(sent) == 2
+        assert all("ENTRY ZONE TOUCHED" in text for text in sent)
+        assert "Signal ID" in sent[0] and "Signal ID" in sent[1]
+        assert sent[0].count("KINGS · SIGNAL LIFECYCLE") == 1
+        assert sent[1].count("KINGS · SIGNAL LIFECYCLE") == 1
     finally:
         store.close()
 
@@ -64,7 +99,7 @@ async def test_unfilled_signal_never_announces_tp_or_trade_stop(tmp_path, monkey
         # A stop-side crossing invalidates the setup, not a claimed trade loss.
         await manager._on_market_event({"symbol": "NEARUSDT", "payload": {"e": "markPriceUpdate", "p": "8.9"}})
         assert len(sent) == 1
-        assert "SIGNAL_STRUCTURAL_INVALIDATION_PRICE_TOUCH" in sent[0]
+        assert "INVALIDATION LEVEL CROSSED · REVIEW" in sent[0]
         assert "STOP_CONFIRMED" not in sent[0]
     finally:
         store.close()

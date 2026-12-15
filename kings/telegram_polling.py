@@ -36,7 +36,7 @@ class TelegramUpdatePoller:
                         f"{base}/getUpdates",
                         params={
                             "timeout": 20,
-                            "allowed_updates": '["callback_query"]',
+                            "allowed_updates": '["callback_query","message"]',
                             **({"offset": offset} if offset is not None else {}),
                         },
                         timeout=25,

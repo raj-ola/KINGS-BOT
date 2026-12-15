@@ -10,6 +10,11 @@ from .market_data import BinanceFuturesClient
 from .strategy import analyze, analyze_swing, ema
 from .storage import Store
 from .notifications import notify
+from .telegram_formatting import (
+    dashboard_keyboard,
+    lifecycle_message,
+    signal_message,
+)
 from .orderbook_controller import OrderBookController
 from .liquidity import assess_liquidity
 from .config import settings
@@ -29,48 +34,38 @@ def fmt_candidate(
     event_label="SIGNAL",
     revision=None,
     generation=None,
+    signal_id=None,
+    stats=None,
 ):
-    message = (
-        f"KINGS {event_label} - "
-        f"{candidate.symbol} {candidate.side}\n"
-        f"Method: {candidate.method} | Grade: {candidate.grade}\n"
-        f"Entry zone: {candidate.entry_low} - {candidate.entry_high}\n"
-        f"POI anchor: {getattr(candidate, 'setup_level', 'unknown')}\n"
-        f"Structural stop: {candidate.stop}\n"
-        f"TP1 / TP2 / TP3: "
-        f"{' / '.join(map(str, candidate.targets))}\n"
-        f"Gross R to TP1: {candidate.rr_to_tp1}R\n"
-        f"Reason: {candidate.rationale}\n"
-        f"Status: {candidate.status}\n"
-    )
+    return signal_message(
+        candidate,
+        liquidity=liquidity,
+        stats=stats,
+        event_label=event_label,
+        revision=revision,
+        generation=generation,
+        signal_id=signal_id,
+    )[0]
 
-    if revision is not None:
-        message += f"Revision: {revision}\n"
 
-    if generation is not None:
-        message += f"Opportunity generation: {generation}\n"
-
-    consensus = getattr(candidate, "cross_provider_consensus", None)
-    if isinstance(consensus, dict):
-        message += (
-            "Provider consensus: "
-            f"{consensus.get('status', 'UNAVAILABLE')} / "
-            f"{consensus.get('strength', 'NONE')} "
-            f"(adjustment {consensus.get('ranking_adjustment', 0)})\n"
+async def _notify_once(store, dedupe_key, message, *, rich_html=None, reply_markup=None, parse_mode="HTML"):
+    claim = getattr(store, "claim_notification", None)
+    if callable(claim) and not claim(dedupe_key):
+        return True
+    try:
+        sent = await notify(
+            message,
+            reply_markup=reply_markup,
+            rich_html=rich_html,
+            parse_mode=parse_mode,
         )
-
-    message += "Manual execution only; no order was placed."
-
-    if liquidity is not None:
-        message += (
-            f"\nVisible liquidity: "
-            f"{liquidity.get('status', 'UNAVAILABLE')}"
-            f" | Imbalance: {liquidity.get('imbalance')}"
-            f" | Spread (bps): {liquidity.get('spread_bps')}"
-            f"\nLiquidity note: {liquidity.get('reason')}"
-        )
-
-    return message
+    except TypeError:
+        # Keep compatibility with tests and integrations wrapping notify(message).
+        sent = await notify(message)
+    complete = getattr(store, "complete_notification", None)
+    if callable(complete):
+        complete(dedupe_key, bool(sent))
+    return bool(sent)
 
 
 def _funding_context_score(side, premium_payload, threshold, *, expected_symbol=None, max_age_seconds=300):
@@ -208,6 +203,14 @@ class KingsManager:
             except (KeyError, TypeError, ValueError, json.JSONDecodeError):
                 continue
             touches = []
+            if side == "LONG" and price > high:
+                distance = (price - high) / max(high, 1e-12)
+                if distance <= 0.003:
+                    touches.append("ENTRY_APPROACHING")
+            elif side == "SHORT" and price < low:
+                distance = (low - price) / max(low, 1e-12)
+                if distance <= 0.003:
+                    touches.append("ENTRY_APPROACHING")
             if low <= price <= high:
                 touches.append("ENTRY_ZONE_TOUCH")
             # A signal is not a confirmed position. Do not announce signal-level
@@ -216,8 +219,25 @@ class KingsManager:
             if (side == "LONG" and price <= stop) or (side == "SHORT" and price >= stop):
                 touches.append("SIGNAL_STRUCTURAL_INVALIDATION_PRICE_TOUCH")
             for touch in touches:
-                if self.store.record_market_touch("SIGNAL", row["id"], row.get("generation", 1), touch, price):
-                    notices.append(f"{symbol} {side} signal #{row['id']}: {touch} at {price}.")
+                generation = row.get("generation", 1)
+                fresh = self.store.record_market_touch(
+                    "SIGNAL", row["id"], generation, touch, price
+                )
+                exists = getattr(self.store, "has_market_touch", None)
+                if fresh or (callable(exists) and exists("SIGNAL", row["id"], generation, touch)):
+                    notes = {
+                        "ENTRY_APPROACHING": "Observed price is within 0.3% of the entry zone.",
+                        "ENTRY_ZONE_TOUCH": "Observed entry-zone price touch; no fill is inferred.",
+                        "SIGNAL_STRUCTURAL_INVALIDATION_PRICE_TOUCH": "Observed invalidation-level crossing; review alert only.",
+                    }.get(touch, "Signal lifecycle observation.")
+                    notices.append({
+                        "owner_type": "SIGNAL", "owner_id": row["id"],
+                        "generation": generation, "event_type": touch,
+                        "signal_id": row["id"], "revision": row.get("revision"),
+                        "symbol": symbol, "side": side,
+                        "lifecycle_status": row.get("lifecycle_status", "ACTIVE"),
+                        "price": price, "notes": notes,
+                    })
         for trade in self.store.trades(open_only=True):
             if trade.get("symbol") != symbol:
                 continue
@@ -235,12 +255,30 @@ class KingsManager:
                 if (side == "LONG" and price >= target) or (side == "SHORT" and price <= target):
                     touches.append(f"OBSERVED_TP{index}_PRICE_TOUCH")
             for touch in touches:
-                if self.store.record_market_touch("TRADE", trade["id"], 1, touch, price):
-                    notices.append(f"{symbol} {side} trade #{trade['id']}: {touch} at {price}.")
-        if notices:
-            message = "KINGS LIVE PRICE OBSERVATION\n" + "\n".join(notices)
-            message += "\nObserved market-price touch only; not proof of order fill, stop execution, or TP execution."
-            if not await notify(message):
+                fresh = self.store.record_market_touch("TRADE", trade["id"], 1, touch, price)
+                exists = getattr(self.store, "has_market_touch", None)
+                if fresh or (callable(exists) and exists("TRADE", trade["id"], 1, touch)):
+                    notices.append({
+                        "owner_type": "TRADE", "owner_id": trade["id"],
+                        "generation": 1, "event_type": touch,
+                        "trade_id": trade["id"], "symbol": symbol, "side": side,
+                        "lifecycle_status": "REVIEW ONLY",
+                        "price": price,
+                        "notes": "Observed market-price touch only; not proof of fill, stop execution, or TP execution.",
+                    })
+        for notice in notices:
+            plain, rich_html = lifecycle_message(notice)
+            dedupe_key = (
+                f"market-touch:{notice['owner_type']}:{notice['owner_id']}:"
+                f"{notice['generation']}:{notice['event_type']}"
+            )
+            if not await _notify_once(
+                self.store,
+                dedupe_key,
+                plain,
+                rich_html=rich_html,
+                reply_markup=dashboard_keyboard(compact=True),
+            ):
                 state["notification_failures"] = int(state.get("notification_failures", 0)) + 1
                 log.warning("Live price-touch notification could not be delivered.")
 
@@ -324,7 +362,7 @@ class KingsManager:
             return False
 
         if action == "CREATED":
-            label = "SIGNAL"
+            label = "NEW SIGNAL"
         elif action == "MATERIALLY_UPDATED":
             label = "SIGNAL UPDATE"
         elif action == "REOPENED":
@@ -336,30 +374,17 @@ class KingsManager:
             )
             return False
 
-        message = fmt_candidate(
+        stats = self.store.performance() if callable(getattr(self.store, "performance", None)) else {}
+        message, rich_html = signal_message(
             candidate,
-            liquidity,
+            liquidity=liquidity,
+            stats=stats,
             event_label=label,
             revision=outcome.get("revision"),
             generation=outcome.get("generation"),
+            signal_id=outcome.get("signal_id"),
         )
-        performance = getattr(self.store, "performance", None)
-        stats = performance() if callable(performance) else {
-            "win_rate": 0.0, "loss_rate": 0.0, "trades": 0,
-            "realized_pnl": 0.0,
-        }
-        message += (
-            "\n\n📊 PERFORMANCE — confirmed trades only\n"
-            f"Win {stats['win_rate']:.1f}% · Loss {stats['loss_rate']:.1f}% · "
-            f"BE {stats.get('breakeven_rate', 0.0):.1f}% · "
-            f"Invalid {stats.get('invalid_rate', 0.0):.1f}% · "
-            f"{stats['trades']} closed · Realized P&L {stats['realized_pnl']:.4f}"
-        )
-        keyboard = {"inline_keyboard": [[
-            {"text": "Open trades", "callback_data": "dash:open"},
-            {"text": "History", "callback_data": "dash:history"},
-            {"text": "Performance", "callback_data": "dash:performance"},
-        ]]}
+        keyboard = dashboard_keyboard(compact=True)
         dedupe_key = None
         claim = getattr(self.store, "claim_notification", None)
         if callable(claim) and outcome.get("signal_id") is not None:
@@ -371,7 +396,12 @@ class KingsManager:
             if not claim(dedupe_key):
                 return True
         try:
-            sent = await notify(message, reply_markup=keyboard)
+            sent = await notify(
+                message,
+                reply_markup=keyboard,
+                rich_html=rich_html,
+                parse_mode="HTML",
+            )
         except TypeError:
             # Retain compatibility with integrations that wrap the legacy helper.
             sent = await notify(message)
@@ -422,29 +452,20 @@ class KingsManager:
         summary["invalidated_signals"] += invalidated
         summary["expired_signals"] += expired
 
-        if invalidated or expired:
-            parts = [
-                f"KINGS OPPORTUNITY LIFECYCLE - {symbol}",
-                f"Observed price: {price}",
-            ]
-
-            if invalidated:
-                parts.append(
-                    f"Structurally invalidated opportunities: {invalidated}"
-                )
-
-            if expired:
-                parts.append(
-                    f"Expired opportunities: {expired}"
-                )
-
-            parts.append(
-                "These are signal-lifecycle updates, not "
-                "confirmed trade fills or exchange closures."
+        events = changes.get("events", [])
+        for event in events:
+            plain, rich_html = lifecycle_message(event)
+            key = (
+                f"signal-lifecycle:{event['signal_id']}:{event['generation']}:"
+                f"{event['revision']}:{event['event_type']}"
             )
-
-            sent = await notify("\n".join(parts))
-
+            sent = await _notify_once(
+                self.store,
+                key,
+                plain,
+                rich_html=rich_html,
+                reply_markup=dashboard_keyboard(compact=True),
+            )
             if not sent:
                 summary["notification_failures"] += 1
 
@@ -1016,24 +1037,25 @@ class KingsManager:
                 )
 
                 message = (
-                    f"KINGS POSITION REVIEW - {symbol} {side}\n"
-                    f"Trade ID: {trade_id}\n"
-                    f"Entry: {entry} | Current price: {price}\n"
-                    f"Original quantity: {original_text}\n"
-                    f"Remaining quantity: {remaining_text}\n"
-                    f"Best favourable price: {best}\n"
-                    f"Maximum favourable excursion: {favourable:.8g}\n"
-                    f"Current favourable movement: "
-                    f"{current_favourable:.8g}\n"
-                    f"Giveback: {giveback:.8g}\n"
-                    f"MFE surrendered: {surrendered_text}\n"
-                    f"Observed target crossings: {observed_text}\n"
-                    f"Stop price crossed by ticker: {stop_touched}\n"
-                    f"Confirmed trade events:\n{confirmed_text}\n"
+                    f"KINGS · POSITION REVIEW\n\n"
+                    f"{'🟢' if side == 'LONG' else '🔴'} {symbol} | {side} · Trade ID {trade_id}\n"
+                    "━━━━━━━━━━━━━━━━\n"
+                    "POSITION\n"
+                    f"Entry: {entry} · Current price: {price}\n"
+                    f"Original quantity: {original_text} · Remaining quantity: {remaining_text}\n"
+                    f"Stop: {stop} · Best favourable price: {best}\n"
+                    "━━━━━━━━━━━━━━━━\n"
+                    "OBSERVED PRICE ACTION\n"
+                    f"MFE: {favourable:.8g} · Current favourable: {current_favourable:.8g}\n"
+                    f"Giveback: {giveback:.8g} · MFE surrendered: {surrendered_text}\n"
+                    f"Observed target crossings: {observed_text} · Stop price crossed: {stop_touched}\n"
+                    "━━━━━━━━━━━━━━━━\n"
+                    "CONFIRMED TRADE HISTORY\n"
+                    f"{confirmed_text}\n"
+                    "━━━━━━━━━━━━━━━━\n"
                     f"Decision: {action}\n"
-                    "A target or stop crossing is only a price observation. "
-                    "It does not confirm an exchange fill or closure. "
-                    "All trade actions require user confirmation."
+                    "Observed price levels do not confirm exchange fills or closures. "
+                    "Manual execution only; trade actions require user confirmation."
                 )
 
                 fingerprint = (
@@ -1051,7 +1073,14 @@ class KingsManager:
                 ):
                     continue
 
-                sent = await notify(message)
+                fingerprint_key = json.dumps(fingerprint, separators=(",", ":"), default=str)
+                dedupe_key = f"position-review:{trade_id}:{fingerprint_key}"
+                sent = await _notify_once(
+                    self.store,
+                    dedupe_key,
+                    message,
+                    parse_mode=None,
+                )
 
                 if sent:
                     self._last_review_fingerprint[trade_id] = fingerprint

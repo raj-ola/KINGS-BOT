@@ -56,6 +56,12 @@ def test_sl_and_breakeven_are_classified_separately(tmp_path):
         assert rows[stopped]["outcome"] == "LOSS"
         assert rows[breakeven]["outcome"] == "BREAKEVEN"
         assert rows[stopped]["realized_pnl"] == -50
+        stats = store.performance()
+        assert stats["losses"] == 1
+        assert stats["breakeven"] == 1
+        assert stats["loss_count"] == 2
+        assert stats["loss_rate"] == 100
+        assert stats["win_rate"] + stats["loss_rate"] + stats["invalid_rate"] == 100
     finally:
         store.close()
 
@@ -111,7 +117,9 @@ def test_performance_rates_include_persisted_invalid_opportunities(tmp_path):
         stats = store.performance()
         assert stats["trades"] == 1
         assert stats["opportunities"] == 2
+        assert stats["resolved_outcomes"] == 2
         assert stats["win_rate"] == 50
+        assert stats["loss_rate"] == 0
         assert stats["invalid_rate"] == 50
         assert stats["by"]["symbol"]["NEARUSDT"]["wins"] == 1
         assert stats["by"]["engine"]["4H"]["wins"] == 1
@@ -140,5 +148,20 @@ def test_signal_to_confirmed_trade_outcome_round_trip_keeps_engine(tmp_path):
         assert trade["engine"] == "SWING"
         assert trade["outcome"] == "WIN"
         assert store.performance()["by"]["engine"]["SWING"]["wins"] == 1
+    finally:
+        store.close()
+
+
+def test_performance_exposes_confirmed_accounting_counts(tmp_path):
+    store = Store(tmp_path / "accounting-counts.sqlite3")
+    try:
+        trade_id = make_trade(store)
+        store.event(trade_id, "TP1_PARTIAL_CONFIRMED", price=110, quantity=2)
+        stats = store.performance()
+        assert stats["confirmed_trades"] == 1
+        assert stats["open_positions"] == 1
+        assert stats["closed_positions"] == 0
+        assert stats["partial_exits"] == 1
+        assert stats["realized_gross_pnl"] == 20
     finally:
         store.close()

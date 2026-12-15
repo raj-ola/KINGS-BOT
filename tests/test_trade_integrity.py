@@ -197,6 +197,27 @@ def test_partial_exit_requires_price_and_quantity(tmp_path):
         store.close()
 
 
+def test_stop_revision_and_breakeven_protection_keep_trade_open(tmp_path):
+    store = Store(tmp_path / "stop-revisions.sqlite3")
+    try:
+        trade_id = store.add_trade({
+            "symbol": "NEARUSDT", "side": "LONG", "entry_price": 10,
+            "quantity": 2, "stop_price": 9, "targets": [12, 13, 14],
+        })
+        revision_id = store.event(trade_id, "STOP_REVISED", price=10.5)
+        trade = store.trades(open_only=True)[0]
+        assert revision_id > 0
+        assert trade["status"] == "OPEN"
+        assert trade["stop_price"] == 10.5
+        with pytest.raises(ValueError, match="entry price"):
+            store.event(trade_id, "BREAKEVEN_PROTECTION_SET", price=10.2)
+        breakeven_id = store.event(trade_id, "BREAKEVEN_PROTECTION_SET", price=10)
+        assert breakeven_id > revision_id
+        assert store.trades(open_only=True)[0]["status"] == "OPEN"
+    finally:
+        store.close()
+
+
 def test_existing_database_migrates_without_losing_trades(tmp_path):
     db_path = tmp_path / "legacy.sqlite3"
 
