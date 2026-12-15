@@ -283,6 +283,13 @@ class Store:
               snapshot_json TEXT NOT NULL,
               notes TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS notification_deliveries(
+              dedupe_key TEXT PRIMARY KEY,
+              status TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              sent_at TEXT
+            );
             """)
 
             self._ensure_columns(
@@ -1460,6 +1467,48 @@ class Store:
             )
             self.db.commit()
             return cursor.rowcount == 1
+
+    def claim_notification(self, dedupe_key, stale_after_seconds=300):
+        """Claim a notification unless it was already delivered recently."""
+        if not isinstance(dedupe_key, str) or not dedupe_key:
+            raise ValueError("Notification dedupe key is required.")
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.db.execute(
+                    "SELECT status, created_at FROM notification_deliveries "
+                    "WHERE dedupe_key=?", (dedupe_key,)
+                ).fetchone()
+                if row and row["status"] == "SENT":
+                    self.db.commit()
+                    return False
+                if row and row["status"] == "PENDING":
+                    created = _parse_datetime(row["created_at"])
+                    if created and (datetime.now(timezone.utc) - created).total_seconds() < stale_after_seconds:
+                        self.db.commit()
+                        return False
+                now = utc_now()
+                self.db.execute(
+                    "INSERT INTO notification_deliveries "
+                    "(dedupe_key,status,created_at,sent_at) VALUES(?, 'PENDING', ?, NULL) "
+                    "ON CONFLICT(dedupe_key) DO UPDATE SET "
+                    "status='PENDING', created_at=excluded.created_at, sent_at=NULL",
+                    (dedupe_key, now),
+                )
+                self.db.commit()
+                return True
+            except Exception:
+                self.db.rollback()
+                raise
+
+    def complete_notification(self, dedupe_key, delivered):
+        with self.lock:
+            self.db.execute(
+                "UPDATE notification_deliveries SET status=?, sent_at=? "
+                "WHERE dedupe_key=?",
+                ("SENT" if delivered else "FAILED", utc_now() if delivered else None, dedupe_key),
+            )
+            self.db.commit()
 
     def recent_signals(self, limit=50):
         """Return canonical opportunities, excluding merged duplicates."""

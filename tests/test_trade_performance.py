@@ -80,3 +80,18 @@ def test_confirmed_outcome_and_pnl_survive_store_restart(tmp_path):
         ]
     finally:
         reopened.close()
+
+
+def test_successful_notification_dedupe_survives_store_restart(tmp_path):
+    path = tmp_path / "notification.sqlite3"
+    store = Store(path)
+    assert store.claim_notification("signal:7:1:1:CREATED") is True
+    store.complete_notification("signal:7:1:1:CREATED", True)
+    store.close()
+
+    reopened = Store(path)
+    try:
+        assert reopened.claim_notification("signal:7:1:1:CREATED") is False
+        assert reopened.claim_notification("signal:7:1:2:MATERIALLY_UPDATED") is True
+    finally:
+        reopened.close()

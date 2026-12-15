@@ -359,11 +359,25 @@ class KingsManager:
             {"text": "History", "callback_data": "dash:history"},
             {"text": "Performance", "callback_data": "dash:performance"},
         ]]}
+        dedupe_key = None
+        claim = getattr(self.store, "claim_notification", None)
+        if callable(claim) and outcome.get("signal_id") is not None:
+            dedupe_key = (
+                f"signal:{outcome['signal_id']}:"
+                f"{outcome.get('generation', 1)}:"
+                f"{outcome.get('revision', 1)}:{action}"
+            )
+            if not claim(dedupe_key):
+                return True
         try:
             sent = await notify(message, reply_markup=keyboard)
         except TypeError:
             # Retain compatibility with integrations that wrap the legacy helper.
             sent = await notify(message)
+        if dedupe_key is not None:
+            complete = getattr(self.store, "complete_notification", None)
+            if callable(complete):
+                complete(dedupe_key, bool(sent))
 
         if not sent:
             log.warning(
