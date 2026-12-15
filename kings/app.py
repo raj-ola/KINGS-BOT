@@ -20,6 +20,10 @@ from .telegram_polling import TelegramUpdatePoller
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO)
 )
+# HTTPX logs full request URLs at INFO level. Telegram API URLs contain the
+# bot token, so keep transport logs at WARNING to prevent credential exposure.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 manager = KingsManager()
 scheduler_task = None
