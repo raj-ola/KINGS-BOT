@@ -1,6 +1,7 @@
 """Authenticated Telegram dashboard and in-place callback navigation."""
 
 import json
+import re
 
 from .config import settings
 from .notifications import answer_callback, edit_message, notify, send_dashboard
@@ -290,6 +291,80 @@ def dashboard_text(section, store):
     return dashboard_content(section, store)[0]
 
 
+def monthly_report_text(month, store):
+    """Create a copyable monthly review from confirmed outcomes and lifecycle data."""
+    report = store.edge_report(month=month)
+    opportunities = store.monthly_opportunity_summary(month)
+    overall = report["overall"]
+    sample = int(report["closed_confirmed_trades"])
+    win_rate = f"{overall['win_rate']:.1f}%" if sample else "n/a"
+    expectancy = overall.get("gross_expectancy_r")
+    profit_factor = overall.get("gross_profit_factor")
+    drawdown = overall.get("max_drawdown_r")
+
+    lines = [
+        f"KINGS MONTHLY STRATEGY REVIEW · {month}",
+        "",
+        "CONFIRMED CLOSED TRADES (actual fills only)",
+        f"Sample: {sample} · Wins: {overall['wins']} · Losses: {overall['losses']} · Breakeven: {overall['breakeven']}",
+        f"Win rate: {win_rate} · Gross expectancy: {_number(expectancy, 3)}R",
+        f"Gross profit factor: {_number(profit_factor, 2)} · Max drawdown: {_number(drawdown, 2)}R",
+        f"Realized gross P&L: {_number(overall['gross_profit'] - overall['gross_loss'], 6)}",
+        "",
+        "INVALID / EXPIRED OPPORTUNITIES (separate; never counted as trades)",
+        f"Invalidated: {opportunities['invalidated']['count']} · Expired: {opportunities['expired']['count']}",
+        f"Observed entry touches: {opportunities['invalidated']['observed_entry_touches'] + opportunities['expired']['observed_entry_touches']} (price observation only; not proof of execution)",
+    ]
+
+    if sample < 20:
+        lines.extend(["", "Evidence note: small sample; use for observation only, not strategy tuning."])
+    else:
+        lines.extend(["", "OUTCOME BREAKDOWN · confirmed trades only"])
+        for dimension in ("engine", "symbol", "side"):
+            rows = report["breakdowns"].get(dimension, [])
+            if not rows:
+                lines.append(f"{dimension.title()}: no confirmed outcomes")
+                continue
+            values = []
+            for row in rows[:5]:
+                value = row.get("gross_expectancy_r")
+                values.append(
+                    f"{row[dimension]} n={row['sample_size']} W/L/BE="
+                    f"{row['wins']}/{row['losses']}/{row['breakeven']} "
+                    f"WR={row['win_rate']:.1f}% Exp={_number(value, 2)}R"
+                )
+            lines.append(f"{dimension.title()}: " + "; ".join(values))
+
+    candidates = report["candidate_patterns"]
+    if candidates:
+        lines.extend(["", "PATTERN CANDIDATES · wins surfaced, losses retained"])
+        for row in candidates[:5]:
+            label = "CANDIDATE" if row["candidate"] else "OBSERVATION ONLY"
+            lines.append(
+                f"{label}: {row['method']} · {row['engine']} · {row['symbol']} {row['side']} "
+                f"n={row['sample_size']} W/L/BE={row['wins']}/{row['losses']}/{row['breakeven']} "
+                f"Exp={_number(row['gross_expectancy_r'], 2)}R DD={_number(row['max_drawdown_r'], 2)}R"
+            )
+    else:
+        lines.extend(["", "No confirmed pattern observations for this month."])
+
+    if report["decay_reviews"]:
+        lines.extend(["", "POSSIBLE EDGE DECAY · historical lookback through month end; review manually"])
+        for row in report["decay_reviews"][:5]:
+            lines.append(
+                f"{row['method']} · {row['engine']} · {row['symbol']} {row['side']}: "
+                f"prior {row['prior_sample']} trades {_number(row['prior_gross_expectancy_r'], 2)}R; "
+                f"recent {row['recent_sample']} trades {_number(row['recent_gross_expectancy_r'], 2)}R"
+            )
+
+    lines.extend([
+        "",
+        "Gross metrics exclude fees (fee data unavailable). Invalid/expired opportunities are not execution outcomes.",
+        "This report supports joint review; it does not change strategy rules automatically.",
+    ])
+    return "\n".join(lines)
+
+
 COMMAND_HELP = (
     "KINGS manual trade logging (no order is placed):\n\n"
     "/take <signal_id> <actual_fill_price> <filled_quantity>\n"
@@ -299,7 +374,8 @@ COMMAND_HELP = (
     "Stop: /event TRADE_ID STRUCTURAL_SL_CONFIRMED FILL_PRICE\n"
     "Breakeven exit: /event TRADE_ID BREAKEVEN_STOP_CONFIRMED FILL_PRICE\n"
     "Full target: /event TRADE_ID TP1_CONFIRMED FILL_PRICE\n\n"
-    "Use actual fills only. A market-price touch is not a confirmed trade.")
+    "Use actual fills only. A market-price touch is not a confirmed trade.\n\n"
+    "/monthly YYYY-MM — copyable strategy review for a calendar month.")
 
 
 async def _trade_command_reply(message):
@@ -310,6 +386,18 @@ async def _trade_command_reply(message):
 async def _handle_trade_command(command, parts, store):
     if command == "/help":
         return await _trade_command_reply(COMMAND_HELP)
+
+    if command == "/monthly":
+        if len(parts) != 2 or re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", parts[1]) is None:
+            return await _trade_command_reply(
+                "Usage: /monthly YYYY-MM\nExample: /monthly 2026-12"
+            )
+        month = parts[1]
+        try:
+            report = monthly_report_text(month, store)
+        except ValueError:
+            return await _trade_command_reply("Month must use YYYY-MM format.")
+        return await _trade_command_reply(report)
 
     if command == "/take":
         if len(parts) != 4:
@@ -433,7 +521,7 @@ async def handle_update(update, store):
         return {"ok": True, "ignored": True}
     text = message.get("text", "")
     command = text.split(maxsplit=1)[0].split("@", 1)[0] if isinstance(text, str) and text else ""
-    if command in {"/take", "/event", "/help"}:
+    if command in {"/take", "/event", "/help", "/monthly"}:
         chat = message.get("chat") or {}
         sender = message.get("from") or {}
         chat_id = chat.get("id")

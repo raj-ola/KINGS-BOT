@@ -2,7 +2,7 @@ import asyncio
 
 from kings.manager import KingsManager
 from kings.storage import Store
-from kings.telegram_ui import dashboard_text
+from kings.telegram_ui import dashboard_text, monthly_report_text
 
 
 def _add_closed_trade(store, outcome, index):
@@ -113,5 +113,59 @@ def test_edge_decay_notice_is_deduplicated_and_review_only(tmp_path, monkeypatch
         assert len(messages) == 1
         assert "Review this edge manually" in messages[0]
         assert "has not changed any strategy rules" in messages[0]
+    finally:
+        store.close()
+
+
+def test_monthly_report_filters_confirmed_outcomes_and_separates_opportunities(tmp_path):
+    store = Store(tmp_path / "monthly-edge.sqlite3")
+    try:
+        january_win = _add_closed_trade(store, "WIN", 0)
+        january_loss = _add_closed_trade(store, "LOSS", 1)
+        february_win = _add_closed_trade(store, "WIN", 2)
+        store.db.execute(
+            "UPDATE trades SET closed_at='2026-02-15T12:00:00+00:00' WHERE id=?",
+            (february_win,),
+        )
+        store.db.execute(
+            "INSERT INTO opportunity_outcome_archive "
+            "(month,symbol,side,method,engine,lifecycle_status,opportunity_count,entry_touch_count,archived_at) "
+            "VALUES('2026-01','AAVEUSDT','LONG','4H_BREAKOUT_RETEST','4H','INVALIDATED',3,2,'2026-02-01T00:00:00+00:00')"
+        )
+        store.db.execute(
+            "INSERT INTO signals(symbol,side,method,lifecycle_status,payload,created_at,updated_at) "
+            "VALUES('NEARUSDT','SHORT','4H_BREAKDOWN_RETEST','EXPIRED','{}','2026-01-10T00:00:00+00:00','2026-01-20T00:00:00+00:00')"
+        )
+        store.db.commit()
+
+        report = store.edge_report(month="2026-01")
+        text = monthly_report_text("2026-01", store)
+        assert report["closed_confirmed_trades"] == 2
+        assert report["overall"]["wins"] == 1
+        assert report["overall"]["losses"] == 1
+        assert report["breakdowns"]["engine"][0]["engine"] == "4H"
+        assert store.monthly_opportunity_summary("2026-01") == {
+            "invalidated": {"count": 3, "observed_entry_touches": 2},
+            "expired": {"count": 1, "observed_entry_touches": 0},
+        }
+        assert "Sample: 2 · Wins: 1 · Losses: 1" in text
+        assert "Invalidated: 3 · Expired: 1" in text
+        assert "not proof of execution" in text
+        assert "small sample" in text
+        assert "never counted as trades" in text
+    finally:
+        store.close()
+
+
+def test_monthly_report_rejects_invalid_calendar_month(tmp_path):
+    store = Store(tmp_path / "monthly-edge-invalid.sqlite3")
+    try:
+        for month in ("2026-13", "2026-2", "2026-00"):
+            try:
+                store.edge_report(month=month)
+            except ValueError as exc:
+                assert "YYYY-MM" in str(exc)
+            else:
+                raise AssertionError(f"accepted invalid month {month}")
     finally:
         store.close()

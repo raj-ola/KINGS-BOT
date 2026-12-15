@@ -2111,8 +2111,25 @@ class Store:
 
             return [dict(row) for row in rows]
 
-    def edge_report(self, *, candidate_min_samples=10, prior_window=20, recent_window=10):
+    def edge_report(self, *, candidate_min_samples=10, prior_window=20, recent_window=10, month=None):
         """Rank review candidates from confirmed wins and retain losses as checks."""
+        if month is not None:
+            try:
+                month_start = datetime.strptime(month, "%Y-%m").date()
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Month must use YYYY-MM format.") from exc
+            if month_start.strftime("%Y-%m") != month:
+                raise ValueError("Month must use YYYY-MM format.")
+            month_end = (
+                month_start.replace(year=month_start.year + 1, month=1)
+                if month_start.month == 12
+                else month_start.replace(month=month_start.month + 1)
+            )
+            month_filter = " AND date(COALESCE(closed_at,updated_at,created_at)) < ?"
+            month_params = (month_end.isoformat(),)
+        else:
+            month_filter = ""
+            month_params = ()
         with self.lock:
             rows = self.db.execute("""
                 SELECT id,symbol,side,entry_price,quantity,stop_price,
@@ -2120,12 +2137,14 @@ class Store:
                        source_signal_method,source_signal_snapshot,created_at,closed_at
                 FROM trades
                 WHERE status='CLOSED' AND outcome IN ('WIN','LOSS','BREAKEVEN')
-                ORDER BY COALESCE(closed_at,updated_at,created_at),id
-            """).fetchall()
+            """ + month_filter + " ORDER BY COALESCE(closed_at,updated_at,created_at),id",
+                month_params,
+            ).fetchall()
 
         cohorts = {}
         decay_groups = {}
         all_records = []
+        period_records = []
         for raw in rows:
             row = dict(raw)
             try:
@@ -2150,8 +2169,11 @@ class Store:
                 "closed_at": row.get("closed_at") or row.get("created_at"),
             }
             all_records.append(item)
-            key = (method, engine, item["symbol"], item["side"], grade)
-            cohorts.setdefault(key, []).append(item)
+            item_month = str(item["closed_at"] or "")[:7]
+            if month is None or item_month == month:
+                period_records.append(item)
+                key = (method, engine, item["symbol"], item["side"], grade)
+                cohorts.setdefault(key, []).append(item)
             decay_key = (method, engine, item["symbol"], item["side"])
             decay_groups.setdefault(decay_key, []).append(item)
 
@@ -2208,6 +2230,18 @@ class Store:
             reverse=True,
         )
 
+        breakdowns = {}
+        for dimension in ("symbol", "side", "engine", "method"):
+            grouped = {}
+            for item in all_records:
+                label = str(item.get(dimension) or "UNKNOWN")
+                grouped.setdefault(label, []).append(item)
+            breakdowns[dimension] = []
+            for label, records in sorted(grouped.items()):
+                stats = summarize(records)
+                stats[dimension] = label
+                breakdowns[dimension].append(stats)
+
         decay_reviews = []
         min_decay_sample = prior_window + recent_window
         for (method, engine, symbol, side), records in decay_groups.items():
@@ -2229,18 +2263,68 @@ class Store:
                     "flag": "REVIEW_RECENT_DECAY",
                 })
 
-        total = summarize(all_records)
+        total = summarize(period_records)
         return {
-            "status": "INSUFFICIENT_DATA" if len(all_records) < candidate_min_samples else "REVIEW",
-            "closed_confirmed_trades": len(all_records),
+            "month": month,
+            "status": "INSUFFICIENT_DATA" if len(period_records) < candidate_min_samples else "REVIEW",
+            "closed_confirmed_trades": len(period_records),
             "candidate_min_samples": candidate_min_samples,
             "decay_window": {"prior": prior_window, "recent": recent_window,
                              "minimum_total": min_decay_sample},
             "overall": total,
+            "breakdowns": breakdowns,
             "candidate_patterns": candidates[:10],
             "decay_reviews": decay_reviews,
             "net_metrics_available": False,
         }
+
+    def monthly_opportunity_summary(self, month):
+        """Summarize terminal opportunities for a month, separate from trades."""
+        try:
+            month_start = datetime.strptime(month, "%Y-%m").date()
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Month must use YYYY-MM format.") from exc
+        if month_start.strftime("%Y-%m") != month:
+            raise ValueError("Month must use YYYY-MM format.")
+        month_end = (
+            month_start.replace(year=month_start.year + 1, month=1)
+            if month_start.month == 12
+            else month_start.replace(month=month_start.month + 1)
+        )
+        params = (month_start.isoformat(), month_end.isoformat())
+        with self.lock:
+            archived = self.db.execute("""
+                SELECT lifecycle_status, SUM(opportunity_count) AS count,
+                       SUM(entry_touch_count) AS entry_touches
+                FROM opportunity_outcome_archive
+                WHERE month = ?
+                GROUP BY lifecycle_status
+            """, (month,)).fetchall()
+            current = self.db.execute("""
+                SELECT s.lifecycle_status, COUNT(*) AS count,
+                       SUM(CASE WHEN EXISTS (
+                           SELECT 1 FROM market_touch_events AS m
+                           WHERE m.owner_type='SIGNAL' AND m.owner_id=s.id
+                             AND m.event_type='ENTRY_ZONE_TOUCH'
+                       ) THEN 1 ELSE 0 END) AS entry_touches
+                FROM signals AS s
+                WHERE s.lifecycle_status IN ('INVALIDATED','EXPIRED')
+                  AND date(COALESCE(s.updated_at,s.created_at)) >= ?
+                  AND date(COALESCE(s.updated_at,s.created_at)) < ?
+                GROUP BY s.lifecycle_status
+            """, params).fetchall()
+
+        totals = {
+            "invalidated": {"count": 0, "observed_entry_touches": 0},
+            "expired": {"count": 0, "observed_entry_touches": 0},
+        }
+        for row in [*archived, *current]:
+            key = str(row["lifecycle_status"]).lower()
+            if key not in totals:
+                continue
+            totals[key]["count"] += int(row["count"] or 0)
+            totals[key]["observed_entry_touches"] += int(row["entry_touches"] or 0)
+        return totals
 
     def update_best(self, trade_id, best):
         if (
