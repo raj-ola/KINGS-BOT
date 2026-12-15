@@ -351,6 +351,7 @@ class KingsManager:
         message += (
             "\n\n📊 PERFORMANCE — confirmed trades only\n"
             f"Win {stats['win_rate']:.1f}% · Loss {stats['loss_rate']:.1f}% · "
+            f"BE {stats.get('breakeven_rate', 0.0):.1f}% · "
             f"Invalid {stats.get('invalid_rate', 0.0):.1f}% · "
             f"{stats['trades']} closed · Realized P&L {stats['realized_pnl']:.4f}"
         )

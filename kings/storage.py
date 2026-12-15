@@ -1820,7 +1820,8 @@ class Store:
         invalidated = int(lifecycle_counts.get("invalidated", 0))
         expired = int(lifecycle_counts.get("expired", 0))
         invalid_total = invalidated + expired
-        total = len(classified) + invalid_total
+        breakeven_count = sum(row["outcome"] == "BREAKEVEN" for row in classified)
+        total = wins + losses + breakeven_count + invalid_total
 
         def rates(items):
             count = len(items)
@@ -1833,6 +1834,7 @@ class Store:
                 "breakeven": sum(item.get("outcome") == "BREAKEVEN" for item in valid),
                 "win_rate": (sum(item.get("outcome") == "WIN" for item in valid) / denominator * 100) if denominator else 0.0,
                 "loss_rate": (sum(item.get("outcome") == "LOSS" for item in valid) / denominator * 100) if denominator else 0.0,
+                "breakeven_rate": (sum(item.get("outcome") == "BREAKEVEN" for item in valid) / denominator * 100) if denominator else 0.0,
             }
 
         groups = {}
@@ -1847,10 +1849,11 @@ class Store:
             "opportunities": total,
             "wins": wins,
             "losses": losses,
-            "breakeven": sum(row["outcome"] == "BREAKEVEN" for row in classified),
+            "breakeven": breakeven_count,
             "invalid": invalid,
             "win_rate": wins / total * 100 if total else 0.0,
             "loss_rate": losses / total * 100 if total else 0.0,
+            "breakeven_rate": breakeven_count / total * 100 if total else 0.0,
             "realized_pnl": sum(float(row.get("realized_pnl") or 0.0) for row in records),
             "invalidated": invalidated,
             "expired": expired,

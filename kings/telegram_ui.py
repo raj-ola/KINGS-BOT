@@ -12,7 +12,7 @@ def dashboard_text(section, store):
             f"Confirmed trades: {stats['trades']}\n"
             f"Wins: {stats['wins']} ({stats['win_rate']:.1f}%)\n"
             f"Losses: {stats['losses']} ({stats['loss_rate']:.1f}%)\n"
-            f"Breakeven: {stats['breakeven']}\n"
+            f"Breakeven: {stats['breakeven']} ({stats.get('breakeven_rate', 0.0):.1f}%)\n"
             f"Invalidated opportunities: {stats.get('invalidated', 0)}\n"
             f"Expired opportunities: {stats.get('expired', 0)} "
             f"({stats.get('invalid_rate', 0.0):.1f}% invalid rate)\n"

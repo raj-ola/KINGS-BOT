@@ -95,3 +95,25 @@ def test_successful_notification_dedupe_survives_store_restart(tmp_path):
         assert reopened.claim_notification("signal:7:1:2:MATERIALLY_UPDATED") is True
     finally:
         reopened.close()
+
+
+def test_performance_rates_include_persisted_invalid_opportunities(tmp_path):
+    store = Store(tmp_path / "invalid-rate.sqlite3")
+    try:
+        trade_id = make_trade(store)
+        store.event(trade_id, "TP1_CONFIRMED", price=110)
+        store.db.execute(
+            "INSERT INTO signals (signal_key,symbol,side,method,status,payload,created_at,"
+            "lifecycle_status,revision,generation) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("invalid-test", "AAVEUSDT", "SHORT", "4H_TEST", "INVALIDATED", "{}", "2026-12-15T00:00:00+00:00", "INVALIDATED", 1, 1),
+        )
+        store.db.commit()
+        stats = store.performance()
+        assert stats["trades"] == 1
+        assert stats["opportunities"] == 2
+        assert stats["win_rate"] == 50
+        assert stats["invalid_rate"] == 50
+        assert stats["by"]["symbol"]["NEARUSDT"]["wins"] == 1
+        assert stats["by"]["engine"]["4H"]["wins"] == 1
+    finally:
+        store.close()
