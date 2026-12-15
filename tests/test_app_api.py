@@ -1,3 +1,4 @@
+import logging
 import tempfile
 from pathlib import Path
 
@@ -5,6 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from kings.config import settings
+
+
+def test_http_transport_logs_do_not_emit_request_urls():
+    assert logging.getLogger("httpx").level >= logging.WARNING
+    assert logging.getLogger("httpcore").level >= logging.WARNING
 
 
 # Create an isolated database before importing the application.
