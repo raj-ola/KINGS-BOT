@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import time
+from datetime import datetime, timezone
 
 from .models import SYMBOLS, utc_now
 from .market_data import BinanceFuturesClient
@@ -744,6 +745,14 @@ class KingsManager:
                 summary,
                 started,
             )
+
+            month_start = datetime.now(timezone.utc).replace(
+                day=1, hour=0, minute=0, second=0, microsecond=0
+            )
+            archive = getattr(self.store, "archive_terminal_opportunities_before", None)
+            archived = archive(month_start) if callable(archive) else 0
+            if archived:
+                log.info("Archived and pruned %s prior-month terminal opportunity details.", archived)
 
             self.last_scan = utc_now()
             self.last_scan_status = status

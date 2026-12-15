@@ -3,7 +3,7 @@ import json
 import math
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -299,6 +299,19 @@ class Store:
               update_id INTEGER PRIMARY KEY,
               processed_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS opportunity_outcome_archive(
+              month TEXT NOT NULL,
+              symbol TEXT NOT NULL,
+              side TEXT NOT NULL,
+              method TEXT NOT NULL,
+              engine TEXT NOT NULL,
+              lifecycle_status TEXT NOT NULL,
+              opportunity_count INTEGER NOT NULL DEFAULT 0,
+              entry_touch_count INTEGER NOT NULL DEFAULT 0,
+              archived_at TEXT NOT NULL,
+              PRIMARY KEY(month,symbol,side,method,engine,lifecycle_status)
+            );
             """)
 
             self._ensure_columns(
@@ -308,6 +321,7 @@ class Store:
                     "realized_pnl": "REAL NOT NULL DEFAULT 0",
                     "outcome": "TEXT",
                     "engine": "TEXT",
+                    "source_signal_method": "TEXT",
                     "closed_at": "TEXT",
                 },
             )
@@ -1574,6 +1588,13 @@ class Store:
 
             return [dict(row) for row in rows]
 
+    def get_signal(self, signal_id):
+        with self.lock:
+            row = self.db.execute(
+                "SELECT * FROM signals WHERE id=?", (int(signal_id),)
+            ).fetchone()
+            return dict(row) if row else None
+
     def signal_history(self, signal_id):
         """Return revisions and merge history for a signal."""
         with self.lock:
@@ -1627,18 +1648,27 @@ class Store:
         quantity = data.get("quantity")
         now = utc_now()
         engine = data.get("engine")
+        source_signal_method = data.get("source_signal_method")
 
         with self.lock:
             if engine is None and data.get("source_signal_id") is not None:
                 source = self.db.execute(
-                    "SELECT payload FROM signals WHERE id=?",
+                    "SELECT method,payload FROM signals WHERE id=?",
                     (data["source_signal_id"],),
                 ).fetchone()
                 if source:
+                    source_signal_method = source_signal_method or source["method"]
                     try:
                         engine = json.loads(source["payload"]).get("engine")
                     except (TypeError, ValueError, AttributeError):
                         engine = None
+            elif data.get("source_signal_id") is not None and source_signal_method is None:
+                source = self.db.execute(
+                    "SELECT method FROM signals WHERE id=?",
+                    (data["source_signal_id"],),
+                ).fetchone()
+                if source:
+                    source_signal_method = source["method"]
             cur = self.db.execute("""
                 INSERT INTO trades
                 (
@@ -1651,12 +1681,13 @@ class Store:
                     targets,
                     status,
                     source_signal_id,
+                    source_signal_method,
                     notes,
                     engine,
                     created_at,
                     updated_at
                 )
-                VALUES(?,?,?,?,?,?,?,'OPEN',?,?,?,?,?)
+                VALUES(?,?,?,?,?,?,?,'OPEN',?,?,?,?,?,?)
             """, (
                 data["symbol"],
                 data["side"],
@@ -1666,6 +1697,7 @@ class Store:
                 data["stop_price"],
                 json.dumps(data["targets"]),
                 data.get("source_signal_id"),
+                source_signal_method,
                 data.get("notes", ""),
                 engine,
                 now,
@@ -1888,6 +1920,10 @@ class Store:
                 "SELECT * FROM signals "
                 "WHERE lifecycle_status IN ('INVALIDATED','EXPIRED') "
             ).fetchall()
+            archived_lifecycle = self.db.execute(
+                "SELECT symbol,side,method,engine,lifecycle_status,"
+                "opportunity_count,entry_touch_count FROM opportunity_outcome_archive"
+            ).fetchall()
             partial_exits = self.db.execute(
                 "SELECT COUNT(*) AS n FROM trade_events "
                 "WHERE event_type IN ('PARTIAL_EXIT_CONFIRMED', "
@@ -1906,6 +1942,14 @@ class Store:
         breakeven = sum(row["outcome"] == "BREAKEVEN" for row in resolved_trades)
         invalidated = sum(row["lifecycle_status"] == "INVALIDATED" for row in lifecycle)
         expired = sum(row["lifecycle_status"] == "EXPIRED" for row in lifecycle)
+        invalidated += sum(
+            row["opportunity_count"] for row in archived_lifecycle
+            if row["lifecycle_status"] == "INVALIDATED"
+        )
+        expired += sum(
+            row["opportunity_count"] for row in archived_lifecycle
+            if row["lifecycle_status"] == "EXPIRED"
+        )
         invalid_total = invalidated + expired
         total = wins + sl_losses + breakeven + invalid_total
 
@@ -1918,7 +1962,7 @@ class Store:
                 "realized_gross_pnl": 0.0,
             }
 
-        groups = {key: {} for key in ("symbol", "side", "engine")}
+        groups = {key: {} for key in ("symbol", "side", "engine", "method")}
 
         def group_for(key, value):
             label = str(value or "UNKNOWN")
@@ -1931,6 +1975,7 @@ class Store:
                 "symbol": record.get("symbol"),
                 "side": record.get("side"),
                 "engine": engine,
+                "method": record.get("source_signal_method") or "UNLINKED",
             }
             trade_to_groups[record["id"]] = dimensions
             for key, value in dimensions.items():
@@ -1960,6 +2005,10 @@ class Store:
                 "SELECT id, symbol, side, method, payload, lifecycle_status "
                 "FROM signals WHERE lifecycle_status IN ('INVALIDATED','EXPIRED')"
             ).fetchall()
+            archived_rows = self.db.execute(
+                "SELECT symbol,side,method,engine,lifecycle_status,"
+                "opportunity_count,entry_touch_count FROM opportunity_outcome_archive"
+            ).fetchall()
 
         for row in partial_rows:
             for key, value in trade_to_groups.get(row["id"], {}).items():
@@ -1977,9 +2026,21 @@ class Store:
                 "symbol": signal["symbol"],
                 "side": signal["side"],
                 "engine": engine,
+                "method": signal["method"],
             }
             for key, value in dimensions.items():
                 group_for(key, value)["invalidated" if signal["lifecycle_status"] == "INVALIDATED" else "expired"] += 1
+
+        for signal in archived_rows:
+            dimensions = {
+                "symbol": signal["symbol"],
+                "side": signal["side"],
+                "engine": signal["engine"],
+                "method": signal["method"],
+            }
+            for key, value in dimensions.items():
+                bucket = group_for(key, value)
+                bucket["invalidated" if signal["lifecycle_status"] == "INVALIDATED" else "expired"] += int(signal["opportunity_count"])
 
         def finalize(bucket):
             denominator = (
@@ -2026,6 +2087,7 @@ class Store:
             "realized_pnl": gross_pnl,
             "invalidated": invalidated,
             "expired": expired,
+            "archived_opportunities": sum(row["opportunity_count"] for row in archived_lifecycle),
             "invalid_rate": invalid_total / total * 100 if total else 0.0,
             "by": groups,
         }
@@ -2076,7 +2138,88 @@ class Store:
                 status,
                 json.dumps(summary),
             ))
+            cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+            self.db.execute("DELETE FROM scan_runs WHERE started_at < ?", (cutoff,))
             self.db.commit()
+
+    def archive_terminal_opportunities_before(self, month_start):
+        """Keep monthly aggregate outcomes, then remove terminal signal detail."""
+        cutoff = month_start.isoformat() if hasattr(month_start, "isoformat") else str(month_start)
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self.db.execute("""
+                    SELECT id, symbol, side, method, lifecycle_status, payload,
+                           COALESCE(updated_at, created_at) AS terminal_at
+                    FROM signals
+                    WHERE lifecycle_status IN ('INVALIDATED','EXPIRED')
+                      AND COALESCE(updated_at, created_at) < ?
+                """, (cutoff,)).fetchall()
+                archived_at = utc_now()
+                signal_ids = []
+                for row in rows:
+                    try:
+                        payload = json.loads(row["payload"] or "{}")
+                    except (TypeError, ValueError):
+                        payload = {}
+                    method = row["method"] or "UNKNOWN"
+                    engine = payload.get("engine") or (
+                        "4H" if method.startswith("4H") else "SWING"
+                    )
+                    month = (row["terminal_at"] or row["created_at"])[:7]
+                    entry_touched = self.db.execute("""
+                        SELECT 1 FROM market_touch_events
+                        WHERE owner_type='SIGNAL' AND owner_id=?
+                          AND event_type='ENTRY_ZONE_TOUCH' LIMIT 1
+                    """, (row["id"],)).fetchone() is not None
+                    self.db.execute("""
+                        INSERT INTO opportunity_outcome_archive
+                        (month,symbol,side,method,engine,lifecycle_status,
+                         opportunity_count,entry_touch_count,archived_at)
+                        VALUES(?,?,?,?,?,?,1,?,?)
+                        ON CONFLICT(month,symbol,side,method,engine,lifecycle_status)
+                        DO UPDATE SET
+                          opportunity_count=opportunity_outcome_archive.opportunity_count+1,
+                          entry_touch_count=opportunity_outcome_archive.entry_touch_count+excluded.entry_touch_count,
+                          archived_at=excluded.archived_at
+                    """, (month, row["symbol"] or "UNKNOWN", row["side"] or "UNKNOWN",
+                          method, engine, row["lifecycle_status"], int(entry_touched), archived_at))
+                    signal_ids.append(int(row["id"]))
+
+                if signal_ids:
+                    placeholders = ",".join("?" for _ in signal_ids)
+                    self.db.execute(
+                        "UPDATE trades SET source_signal_method=("
+                        "SELECT method FROM signals WHERE signals.id=trades.source_signal_id) "
+                        "WHERE source_signal_id IN (" + placeholders + ") "
+                        "AND source_signal_method IS NULL",
+                        signal_ids,
+                    )
+                    self.db.execute(
+                        f"DELETE FROM signal_events WHERE signal_id IN ({placeholders})",
+                        signal_ids,
+                    )
+                    self.db.execute(
+                        "DELETE FROM market_touch_events WHERE owner_type='SIGNAL' "
+                        f"AND owner_id IN ({placeholders})",
+                        signal_ids,
+                    )
+                    self.db.execute(
+                        f"DELETE FROM signals WHERE id IN ({placeholders})",
+                        signal_ids,
+                    )
+                    for signal_id in signal_ids:
+                        self.db.execute(
+                            "DELETE FROM notification_deliveries WHERE dedupe_key LIKE ? "
+                            "OR dedupe_key LIKE ? OR dedupe_key LIKE ?",
+                            (f"signal:{signal_id}:%", f"signal-lifecycle:{signal_id}:%",
+                             f"market-touch:SIGNAL:{signal_id}:%"),
+                        )
+                self.db.commit()
+                return len(signal_ids)
+            except Exception:
+                self.db.rollback()
+                raise
 
     def close(self):
         with self.lock:
