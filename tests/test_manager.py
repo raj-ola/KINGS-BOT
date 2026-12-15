@@ -158,3 +158,117 @@ def test_manager_does_not_deduplicate_when_notification_fails(monkeypatch):
 
     assert len(attempts) == 2
     assert manager._last_review_fingerprint == {}
+
+def test_scan_handles_stale_signal_without_notification(monkeypatch):
+    class Candidate:
+        def to_dict(self):
+            return {
+                "symbol": "NEARUSDT",
+                "side": "LONG",
+                "method": "4H_DEMAND_FIRST_TOUCH",
+            }
+
+    candidate = Candidate()
+
+    class ScanClient:
+        async def candles_4h(self, symbol):
+            return ["test-candle"]
+
+        async def ticker(self, symbol):
+            return 2.50
+
+    class ScanOrderbook:
+        def get_book(self, symbol):
+            return None
+
+        def get_depth(self, symbol, percent):
+            return None
+
+    class ScanStore:
+        def __init__(self):
+            self.observed_ids = None
+            self.recorded = None
+
+        def add_signal(self, candidate):
+            return {
+                "action": "STALE",
+                "signal_id": 77,
+                "revision": 3,
+                "generation": 1,
+                "lifecycle_status": "ACTIVE",
+                "should_alert": False,
+            }
+
+        def mark_missing_signals_watching(
+            self,
+            symbol,
+            observed_ids,
+        ):
+            self.observed_ids = set(observed_ids)
+            return 0
+
+        def record_run(self, status, summary, started):
+            self.recorded = (status, summary, started)
+
+    manager = KingsManager.__new__(KingsManager)
+    manager.client = ScanClient()
+    manager.store = ScanStore()
+    manager.orderbook = ScanOrderbook()
+    manager.last_scan = None
+    manager._last_review_fingerprint = {}
+
+    notifications = []
+    lifecycle_calls = []
+
+    async def fake_notify(*args, **kwargs):
+        notifications.append(args)
+        return True
+
+    async def fake_lifecycle(symbol, price, summary):
+        lifecycle_calls.append((symbol, price))
+
+    async def fake_manage_open_trades():
+        return None
+
+    manager._notify_signal_outcome = fake_notify
+    manager._update_opportunity_lifecycle = fake_lifecycle
+    manager._manage_open_trades = fake_manage_open_trades
+
+    monkeypatch.setattr(
+        manager_module,
+        "SYMBOLS",
+        ("NEARUSDT",),
+    )
+    monkeypatch.setattr(
+        manager_module,
+        "analyze",
+        lambda symbol, candles, price: ([candidate], {"test": True}),
+    )
+    monkeypatch.setattr(
+        manager_module,
+        "assess_liquidity",
+        lambda candidate, book, depth: {
+            "status": "UNAVAILABLE",
+            "imbalance": None,
+            "spread_bps": None,
+            "reason": "Test only.",
+        },
+    )
+
+    result = asyncio.run(manager.scan())
+
+    assert result["status"] == "OK"
+    assert result["stale_signals"] == 1
+
+    assert result["new_signals"] == 0
+    assert result["refreshed_signals"] == 0
+    assert result["materially_updated_signals"] == 0
+    assert result["reopened_signals"] == 0
+    assert result["unchanged_signals"] == 0
+
+    assert manager.store.observed_ids == {77}
+    assert notifications == []
+    assert lifecycle_calls == [("NEARUSDT", 2.50)]
+
+    assert manager.store.recorded is not None
+    assert manager.store.recorded[0] == "OK"

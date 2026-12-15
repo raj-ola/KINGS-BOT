@@ -1,16 +1,20 @@
 ﻿import asyncio
 import logging
+import math
 import secrets
+from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from .config import settings
 from .manager import KingsManager
 from .models import SYMBOLS
 from .trade_rules import validate_trade
+from .telegram_ui import handle_update
+from .telegram_polling import TelegramUpdatePoller
 
 
 logging.basicConfig(
@@ -19,6 +23,7 @@ logging.basicConfig(
 
 manager = KingsManager()
 scheduler_task = None
+telegram_task = None
 
 
 async def scheduler():
@@ -34,9 +39,14 @@ async def scheduler():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global scheduler_task
+    global telegram_task
 
     await manager.start()
     scheduler_task = asyncio.create_task(scheduler())
+    if settings.telegram_bot_token and settings.telegram_updates_mode == "polling":
+        telegram_task = asyncio.create_task(
+            TelegramUpdatePoller(manager.store).run()
+        )
 
     try:
         yield
@@ -50,6 +60,15 @@ async def lifespan(app: FastAPI):
                 pass
             finally:
                 scheduler_task = None
+
+        if telegram_task is not None:
+            telegram_task.cancel()
+            try:
+                await telegram_task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                telegram_task = None
 
         await manager.close()
 
@@ -92,7 +111,15 @@ class TradeIn(BaseModel):
 class EventIn(BaseModel):
     event_type: Literal[
         "PARTIAL_EXIT_CONFIRMED",
+        "TP1_PARTIAL_CONFIRMED",
+        "TP2_PARTIAL_CONFIRMED",
+        "TP3_PARTIAL_CONFIRMED",
+        "TP1_CONFIRMED",
+        "TP2_CONFIRMED",
+        "TP3_CONFIRMED",
         "STOP_CONFIRMED",
+        "STRUCTURAL_SL_CONFIRMED",
+        "BREAKEVEN_STOP_CONFIRMED",
         "FULL_TP_CONFIRMED",
         "CLOSED",
     ]
@@ -109,13 +136,67 @@ class EventIn(BaseModel):
     notes: str = ""
 
 
+@app.get("/live")
+async def live():
+    return {"status": "alive", "service": "kings-v1"}
+
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(
+    update: dict,
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
+):
+    secret = settings.telegram_webhook_secret
+    if not secret:
+        raise HTTPException(503, "Telegram webhook secret is not configured.")
+    if not x_telegram_bot_api_secret_token or not secrets.compare_digest(
+        x_telegram_bot_api_secret_token, secret
+    ):
+        raise HTTPException(401, "Invalid Telegram webhook secret.")
+    return await handle_update(update, manager.store)
+
+
+def _readiness_snapshot():
+    last_scan = manager.last_scan
+    if not last_scan:
+        return {"status": "starting", "ready": False, "reason": "No completed scan yet."}
+    if getattr(manager, "last_scan_status", None) != "OK":
+        return {"status": "degraded", "ready": False,
+                "reason": "The latest scan did not complete successfully for every allowed symbol.",
+                "last_scan_status": getattr(manager, "last_scan_status", None)}
+    try:
+        stamp = datetime.fromisoformat(last_scan.replace("Z", "+00:00"))
+        age = (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds()
+    except (TypeError, ValueError):
+        age = float("inf")
+    max_age = max(settings.scan_interval_seconds * 2.5, 7200)
+    age_value = round(age, 1) if math.isfinite(age) else None
+    if age < -30 or age > max_age:
+        return {"status": "degraded", "ready": False, "last_scan_age_seconds": age_value}
+    return {"status": "ready", "ready": True, "last_scan": last_scan,
+            "last_scan_age_seconds": round(max(age, 0.0), 1)}
+
+
+@app.get("/ready")
+async def ready(response: Response):
+    snapshot = _readiness_snapshot()
+    if not snapshot["ready"]:
+        response.status_code = 503
+    return snapshot
+
+
 @app.get("/health")
-async def health():
+async def health(response: Response):
+    readiness = _readiness_snapshot()
+    if not readiness["ready"]:
+        response.status_code = 503
     return {
-        "status": "ok",
+        "status": "ok" if readiness.get("ready") else readiness["status"],
         "service": "kings-v1",
         "last_scan": manager.last_scan,
+        "readiness": readiness,
         "orderbook": manager.orderbook_health(),
+        "market_monitor": manager.market_monitor_health(),
     }
 
 
@@ -146,12 +227,66 @@ async def signals(
     return manager.store.recent_signals()
 
 
+@app.get("/admin/signals/{signal_id}/history")
+async def signal_history(
+    signal_id: int,
+    x_kings_token: str | None = Header(default=None),
+):
+    auth(x_kings_token)
+
+    if signal_id <= 0:
+        raise HTTPException(
+            404,
+            "Signal not found.",
+        )
+
+    try:
+        history = manager.store.signal_history(signal_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+    if not history:
+        raise HTTPException(
+            404,
+            f"No signal history found for signal {signal_id}.",
+        )
+
+    return {
+        "signal_id": signal_id,
+        "history": history,
+    }
+
+
 @app.get("/admin/trades")
 async def trades(
     x_kings_token: str | None = Header(default=None),
 ):
     auth(x_kings_token)
     return manager.store.trades()
+
+
+@app.get("/admin/performance")
+async def performance(
+    x_kings_token: str | None = Header(default=None),
+):
+    auth(x_kings_token)
+    return manager.store.performance()
+
+
+@app.get("/admin/dashboard")
+async def dashboard(
+    x_kings_token: str | None = Header(default=None),
+):
+    auth(x_kings_token)
+    return {
+        "open_trades": manager.store.trades(open_only=True),
+        "recent_trades": manager.store.trades()[:20],
+        "performance": manager.store.performance(),
+        "active_signals": [
+            row for row in manager.store.recent_signals()
+            if row.get("lifecycle_status") in {"ACTIVE", "WATCHING"}
+        ],
+    }
 
 
 @app.post("/admin/trades")

@@ -5,3 +5,14 @@ __pycache__/
 .pytest_cache/
 *.sqlite3
 data/runtime/
+
+# Local audit and recovery artifacts
+*.backup*
+*.stale_handling_backup*
+*.pre_migration_fix_backup
+*.precision_fix_backup
+*.timestamp-audit-backup*
+.pytest-*
+kings_file_inventory.txt
+storage.py
+storage_corrected.py
