@@ -343,8 +343,27 @@ class KingsManager:
             revision=outcome.get("revision"),
             generation=outcome.get("generation"),
         )
-
-        sent = await notify(message)
+        performance = getattr(self.store, "performance", None)
+        stats = performance() if callable(performance) else {
+            "win_rate": 0.0, "loss_rate": 0.0, "trades": 0,
+            "realized_pnl": 0.0,
+        }
+        message += (
+            "\n\n📊 PERFORMANCE — confirmed trades only\n"
+            f"Win {stats['win_rate']:.1f}% · Loss {stats['loss_rate']:.1f}% · "
+            f"Invalid {stats.get('invalid_rate', 0.0):.1f}% · "
+            f"{stats['trades']} closed · Realized P&L {stats['realized_pnl']:.4f}"
+        )
+        keyboard = {"inline_keyboard": [[
+            {"text": "Open trades", "callback_data": "dash:open"},
+            {"text": "History", "callback_data": "dash:history"},
+            {"text": "Performance", "callback_data": "dash:performance"},
+        ]]}
+        try:
+            sent = await notify(message, reply_markup=keyboard)
+        except TypeError:
+            # Retain compatibility with integrations that wrap the legacy helper.
+            sent = await notify(message)
 
         if not sent:
             log.warning(

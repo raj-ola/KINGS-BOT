@@ -225,3 +225,8 @@ SQLite work.
 - End-to-end continuous monitoring has not been verified against a live Binance stream and Telegram destination; local unit tests cover event observation and deduplication only.
 - Deployment-specific health/readiness, persistent-volume and alert-delivery
   verification on the Oracle host.
+# Trade outcome reporting and Telegram dashboard
+
+Trade outcomes are recorded only through explicit confirmed trade events in the authenticated admin API. Observed market-price touches remain informational and are never treated as fills. Use `TP1_PARTIAL_CONFIRMED`, `TP2_PARTIAL_CONFIRMED`, or `TP3_PARTIAL_CONFIRMED` with both `price` and `quantity` for partial exits; use `BREAKEVEN_STOP_CONFIRMED`, `STRUCTURAL_SL_CONFIRMED`, or a confirmed TP event for closure attribution. `GET /admin/performance` returns SQLite-derived outcomes and pair/side/engine breakdowns.
+
+Actionable Telegram signals include inline dashboard buttons. Configure `TELEGRAM_WEBHOOK_SECRET` and register the public `/telegram/webhook` URL with Telegram using that same secret as `secret_token` to enable callback navigation. The webhook only handles dashboard callbacks and does not place exchange orders.

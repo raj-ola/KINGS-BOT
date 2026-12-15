@@ -1,0 +1,82 @@
+from kings.storage import Store
+
+
+def make_trade(store):
+    return store.add_trade({
+        "symbol": "NEARUSDT",
+        "side": "LONG",
+        "entry_price": 100,
+        "quantity": 5,
+        "stop_price": 90,
+        "targets": [110, 120, 130],
+        "engine": "4H",
+    })
+
+
+def test_tp1_profit_then_remaining_quantity_at_breakeven_is_a_win(tmp_path):
+    store = Store(tmp_path / "performance.sqlite3")
+    try:
+        trade_id = make_trade(store)
+        store.event(trade_id, "TP1_PARTIAL_CONFIRMED", price=110, quantity=2)
+        store.event(trade_id, "BREAKEVEN_STOP_CONFIRMED", price=100)
+        trade = store.trades()[0]
+        assert trade["outcome"] == "WIN"
+        assert trade["realized_pnl"] == 20
+        assert trade["remaining_quantity"] == 0
+        stats = store.performance()
+        assert stats["wins"] == 1
+        assert stats["win_rate"] == 100
+    finally:
+        store.close()
+
+
+def test_partial_tp_quantities_accumulate_realized_pnl(tmp_path):
+    store = Store(tmp_path / "partial.sqlite3")
+    try:
+        trade_id = make_trade(store)
+        store.event(trade_id, "TP1_PARTIAL_CONFIRMED", price=110, quantity=2)
+        row = store.trades(open_only=True)[0]
+        assert row["remaining_quantity"] == 3
+        assert row["realized_pnl"] == 20
+        events = store.trade_events(trade_id)
+        assert events[-1]["event_type"] == "TP1_PARTIAL_CONFIRMED"
+        assert events[-1]["quantity"] == 2
+    finally:
+        store.close()
+
+
+def test_sl_and_breakeven_are_classified_separately(tmp_path):
+    store = Store(tmp_path / "classification.sqlite3")
+    try:
+        stopped = make_trade(store)
+        breakeven = make_trade(store)
+        store.event(stopped, "STRUCTURAL_SL_CONFIRMED", price=90)
+        store.event(breakeven, "BREAKEVEN_STOP_CONFIRMED", price=100)
+        rows = {row["id"]: row for row in store.trades()}
+        assert rows[stopped]["outcome"] == "LOSS"
+        assert rows[breakeven]["outcome"] == "BREAKEVEN"
+        assert rows[stopped]["realized_pnl"] == -50
+    finally:
+        store.close()
+
+
+def test_confirmed_outcome_and_pnl_survive_store_restart(tmp_path):
+    path = tmp_path / "restart.sqlite3"
+    store = Store(path)
+    trade_id = make_trade(store)
+    store.event(trade_id, "TP1_PARTIAL_CONFIRMED", price=110, quantity=2)
+    store.close()
+
+    reopened = Store(path)
+    try:
+        reopened.event(trade_id, "BREAKEVEN_STOP_CONFIRMED", price=100)
+        row = reopened.trades()[0]
+        assert row["outcome"] == "WIN"
+        assert row["realized_pnl"] == 20
+        assert [event["event_type"] for event in reopened.trade_events(trade_id)] == [
+            "USER_CONFIRMED_FILL",
+            "TP1_PARTIAL_CONFIRMED",
+            "BREAKEVEN_STOP_CONFIRMED",
+        ]
+    finally:
+        reopened.close()

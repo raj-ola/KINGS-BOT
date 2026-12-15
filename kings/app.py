@@ -13,6 +13,7 @@ from .config import settings
 from .manager import KingsManager
 from .models import SYMBOLS
 from .trade_rules import validate_trade
+from .telegram_ui import handle_update
 
 
 logging.basicConfig(
@@ -94,7 +95,15 @@ class TradeIn(BaseModel):
 class EventIn(BaseModel):
     event_type: Literal[
         "PARTIAL_EXIT_CONFIRMED",
+        "TP1_PARTIAL_CONFIRMED",
+        "TP2_PARTIAL_CONFIRMED",
+        "TP3_PARTIAL_CONFIRMED",
+        "TP1_CONFIRMED",
+        "TP2_CONFIRMED",
+        "TP3_CONFIRMED",
         "STOP_CONFIRMED",
+        "STRUCTURAL_SL_CONFIRMED",
+        "BREAKEVEN_STOP_CONFIRMED",
         "FULL_TP_CONFIRMED",
         "CLOSED",
     ]
@@ -114,6 +123,21 @@ class EventIn(BaseModel):
 @app.get("/live")
 async def live():
     return {"status": "alive", "service": "kings-v1"}
+
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(
+    update: dict,
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
+):
+    secret = settings.telegram_webhook_secret
+    if not secret:
+        raise HTTPException(503, "Telegram webhook secret is not configured.")
+    if not x_telegram_bot_api_secret_token or not secrets.compare_digest(
+        x_telegram_bot_api_secret_token, secret
+    ):
+        raise HTTPException(401, "Invalid Telegram webhook secret.")
+    return await handle_update(update, manager.store)
 
 
 def _readiness_snapshot():
@@ -223,6 +247,30 @@ async def trades(
 ):
     auth(x_kings_token)
     return manager.store.trades()
+
+
+@app.get("/admin/performance")
+async def performance(
+    x_kings_token: str | None = Header(default=None),
+):
+    auth(x_kings_token)
+    return manager.store.performance()
+
+
+@app.get("/admin/dashboard")
+async def dashboard(
+    x_kings_token: str | None = Header(default=None),
+):
+    auth(x_kings_token)
+    return {
+        "open_trades": manager.store.trades(open_only=True),
+        "recent_trades": manager.store.trades()[:20],
+        "performance": manager.store.performance(),
+        "active_signals": [
+            row for row in manager.store.recent_signals()
+            if row.get("lifecycle_status") in {"ACTIVE", "WATCHING"}
+        ],
+    }
 
 
 @app.post("/admin/trades")

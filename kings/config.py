@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     kings_api_token: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    telegram_webhook_secret: str = ""
     blockmetric_api_key: str = ""
     blockmetric_enabled: bool = False
     blockmetric_allow_keyless: bool = False
