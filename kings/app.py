@@ -1,10 +1,12 @@
 ﻿import asyncio
 import logging
+import math
 import secrets
+from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from .config import settings
@@ -109,13 +111,52 @@ class EventIn(BaseModel):
     notes: str = ""
 
 
+@app.get("/live")
+async def live():
+    return {"status": "alive", "service": "kings-v1"}
+
+
+def _readiness_snapshot():
+    last_scan = manager.last_scan
+    if not last_scan:
+        return {"status": "starting", "ready": False, "reason": "No completed scan yet."}
+    if getattr(manager, "last_scan_status", None) != "OK":
+        return {"status": "degraded", "ready": False,
+                "reason": "The latest scan did not complete successfully for every allowed symbol.",
+                "last_scan_status": getattr(manager, "last_scan_status", None)}
+    try:
+        stamp = datetime.fromisoformat(last_scan.replace("Z", "+00:00"))
+        age = (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds()
+    except (TypeError, ValueError):
+        age = float("inf")
+    max_age = max(settings.scan_interval_seconds * 2.5, 7200)
+    age_value = round(age, 1) if math.isfinite(age) else None
+    if age < -30 or age > max_age:
+        return {"status": "degraded", "ready": False, "last_scan_age_seconds": age_value}
+    return {"status": "ready", "ready": True, "last_scan": last_scan,
+            "last_scan_age_seconds": round(max(age, 0.0), 1)}
+
+
+@app.get("/ready")
+async def ready(response: Response):
+    snapshot = _readiness_snapshot()
+    if not snapshot["ready"]:
+        response.status_code = 503
+    return snapshot
+
+
 @app.get("/health")
-async def health():
+async def health(response: Response):
+    readiness = _readiness_snapshot()
+    if not readiness["ready"]:
+        response.status_code = 503
     return {
-        "status": "ok",
+        "status": "ok" if readiness.get("ready") else readiness["status"],
         "service": "kings-v1",
         "last_scan": manager.last_scan,
+        "readiness": readiness,
         "orderbook": manager.orderbook_health(),
+        "market_monitor": manager.market_monitor_health(),
     }
 
 
@@ -144,6 +185,36 @@ async def signals(
 ):
     auth(x_kings_token)
     return manager.store.recent_signals()
+
+
+@app.get("/admin/signals/{signal_id}/history")
+async def signal_history(
+    signal_id: int,
+    x_kings_token: str | None = Header(default=None),
+):
+    auth(x_kings_token)
+
+    if signal_id <= 0:
+        raise HTTPException(
+            404,
+            "Signal not found.",
+        )
+
+    try:
+        history = manager.store.signal_history(signal_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+    if not history:
+        raise HTTPException(
+            404,
+            f"No signal history found for signal {signal_id}.",
+        )
+
+    return {
+        "signal_id": signal_id,
+        "history": history,
+    }
 
 
 @app.get("/admin/trades")

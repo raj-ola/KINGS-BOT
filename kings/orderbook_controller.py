@@ -34,10 +34,12 @@ class OrderBookController:
         book_manager=None,
         stale_after=STALE_AFTER_SECONDS,
         startup_sync_timeout=STARTUP_SYNC_TIMEOUT_SECONDS,
+        on_market_event=None,
     ):
         self.stream = stream_client or BinanceStreamClient()
         self.market = market_client or BinanceFuturesClient()
         self.books = book_manager or OrderBookManager()
+        self.on_market_event = on_market_event
 
         self.stale_after = stale_after
         self.startup_sync_timeout = max(0.0, float(startup_sync_timeout))
@@ -166,6 +168,14 @@ class OrderBookController:
                     continue
 
                 if event.get("stream", "").find("@depth") < 0:
+                    callback = self.on_market_event
+                    if callback is not None:
+                        try:
+                            result = callback(event)
+                            if asyncio.iscoroutine(result):
+                                await result
+                        except Exception:
+                            log.exception("Market-event observer failed; order-book processing continues.")
                     continue
 
                 symbol = event.get("symbol")

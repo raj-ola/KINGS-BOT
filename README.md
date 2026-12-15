@@ -1,4 +1,4 @@
-# KINGS V1 — Railway-ready trading intelligence bot
+# KINGS V1.2 — Oracle-ready trading intelligence bot
 
 KINGS is an independent signal-generation and trade-management service for **NEARUSDT and AAVEUSDT Binance USDⓈ-M perpetuals only**.
 
@@ -13,20 +13,29 @@ KINGS is an independent signal-generation and trade-management service for **NEA
 - Stores signals, user-confirmed live trades and lifecycle events in SQLite.
 - Tracks MFE, giveback and remaining target runway when price observations are available.
 - Sends Telegram notifications when configured.
-- Exposes a small authenticated HTTP API and a public health endpoint for Railway.
+- Exposes a small authenticated HTTP API, liveness endpoint and scan-readiness endpoint.
 - **Never places, modifies or cancels exchange orders.** Execution remains manual.
 
 ## Important strategy boundary
 
 This is a deterministic, rules-based reconstruction from the KINGS requirements and history available to ChatGPT. It is not a recovery of a previously existing private source-code repository. The strategy is deliberately transparent and conservative. Its setup grades are rule-based labels, not statistically calibrated win probabilities. Validate it in observation/paper mode before relying on its signals.
 
-## Railway deployment
+## Oracle Cloud VM deployment
 
-1. Create a new Railway project.
-2. Add a service from this ZIP's GitHub repository (or upload the project to a repository first).
-3. Add a Railway Volume mounted at `/data`.
-4. Set the environment variables below.
-5. Deploy. Railway uses the included `Dockerfile` and `railway.json`.
+KINGS is packaged as a Docker service. For the Oracle VM deployment, use a persistent Docker volume mounted at `/data`; never store the SQLite database only in the container filesystem.
+
+1. Back up any existing KINGS SQLite database and current deployment directory before replacing code.
+2. Copy this project to the Oracle VM and create a root-readable, owner-restricted environment file (for example `/opt/kings/.env`, mode `600`). Do not commit or paste secrets into source files.
+3. Configure the environment variables below. Keep `KINGS_MODE=observe`; the application has no exchange order-execution implementation in any mode.
+4. Build the image: `docker build -t kings:v1.2 .`
+5. Create a persistent volume only if one does not already exist: `docker volume create kings-data`.
+6. Start the service with the existing persistent volume: `docker run -d --name kings --restart unless-stopped --env-file /opt/kings/.env --mount source=kings-data,target=/data -p 127.0.0.1:8080:8080 kings:v1.2`.
+7. Verify `GET /live`, then wait for `GET /ready` to return HTTP 200 after the first completed scan. Until then `/ready` returns HTTP 503. Check `/health` for stream and market-monitor state.
+8. If remote API access is required, place it behind a TLS reverse proxy and restrict access to the admin routes. Do not expose the admin API directly to the public internet.
+9. Run `python scripts/provider_preflight.py` to check Binance REST plus each enabled optional provider. Run `python scripts/provider_preflight.py --telegram-test` only when you explicitly want one test message sent to the configured Telegram chat.
+10. Confirm `/health` shows both Binance WebSocket connections healthy and that `market_monitor.last_event_at` advances. The readiness check confirms successful REST scans; it does not replace stream verification.
+
+If an existing named Docker volume contains the production database, reuse that exact volume name. Do not create a new empty volume as a substitute. The included `railway.json` is retained for optional Railway compatibility; it is not required for Oracle VM deployment.
 
 Recommended variables:
 
@@ -39,15 +48,21 @@ Recommended variables:
 | `KINGS_API_TOKEN` | Yes for admin API | unset |
 | `TELEGRAM_BOT_TOKEN` | No | unset |
 | `TELEGRAM_CHAT_ID` | No | unset |
+| `BLOCKMETRIC_ENABLED` | No | `false` |
+| `BLOCKMETRIC_API_KEY` | Recommended | unset |
+| `BLOCKMETRIC_ALLOW_KEYLESS` | No | `false` |
+| `BINGX_ENABLED` | No | `false` |
 | `MIN_REWARD_RISK` | No | `1.8` |
 | `MAX_SIGNAL_AGE_HOURS` | No | `12` |
 | `LOG_LEVEL` | No | `INFO` |
 
-`KINGS_MODE=observe` is the recommended initial deployment. The service can publish signal candidates, but it never sends orders to Binance in any mode.
+`KINGS_MODE=observe` is the deployment marker. The application has no exchange order-placement implementation or execution-mode switch; it never sends orders to Binance in any mode.
 
 ## API
 
-- `GET /health` — public health check.
+- `GET /live` — process liveness.
+- `GET /ready` — readiness based on a recent fully successful scan for both allowed symbols; returns HTTP 503 until ready.
+- `GET /health` — combined health and readiness snapshot; returns HTTP 503 until the latest scan is fully successful.
 - `GET /` — service identity.
 - `POST /admin/scan` — trigger a scan; requires `X-Kings-Token`.
 - `GET /admin/signals` — recent signals; requires token.
@@ -74,7 +89,7 @@ Only submit a trade after it is actually filled. A market-price touch is not pro
 
 ## Trade history recovered from available KINGS chat context
 
-The following facts are embedded in `data/historical_ledger.json` as historical records, not active positions:
+The following facts are embedded in `historical_ledger.json` as historical records, not active positions:
 
 - 9 Dec 2026: AAVE short orders, 5 AAVE at $93.50 and 1 AAVE at $92.50, user-confirmed filled and closed profitably. Exact exit prices and realized P&L were not available; they are intentionally left unknown.
 - 10 Dec 2026: AAVE short was reported filled/open, with average fill and quantity not confirmed in the available record. A later user update described the active position as only the AAVE short and said the long order was not placed. This is a historical snapshot, not proof it remains open now.
@@ -107,4 +122,106 @@ Do not infer current exposure from these records. Confirm live positions with th
 
 ## Security
 
-Never commit `.env`, exchange credentials, Telegram tokens or Railway secrets. KINGS uses public Binance market data only. Admin routes require `KINGS_API_TOKEN`. Use Railway Variables for secrets.
+Never commit `.env`, exchange credentials, Telegram tokens or provider secrets. KINGS uses public Binance market data only. Admin routes require `KINGS_API_TOKEN`. Supply secrets through the Oracle service environment, not source control.
+
+## KINGS V1.1 strategy and context expansion (implementation status)
+
+The 4H strategy retains the original first-touch demand/supply and breakout/
+breakdown retest methods. It now also screens an independent countertrend
+liquidity-sweep reclaim/rejection pattern and an initial EMA20 reclaim/loss
+reversal pattern. A countertrend setup is not automatically vetoed by the
+prevailing 4H EMA regime. These are rule-based candidate screens, not
+statistically validated signals; paper testing and further calibration are
+required before production reliance.
+
+The manager requests completed 1H, 1D, 3D, 1W and 1M Binance candles and
+reports their EMA20 regime as context. The 4H timeframe remains the primary
+setup engine. An independent swing generator now also screens completed 1D
+structure for multi-day demand and supply pullbacks, with daily ATR-based
+structural stops and staged targets. The General Manager compares trend,
+countertrend recovery, reversal and swing assessments. Opposing LONG and SHORT
+candidates are retained and surfaced as conflicts for manual review; the
+top-ranked candidate is not an execution instruction. Swing setups are
+rule-based and require forward observation/backtesting before their quality
+can be statistically assessed. The reversal engine remains an initial trigger,
+not proof of a confirmed macro trend change.
+
+## Future ecosystem integration contract
+
+`kings.integrations.contracts` defines a versioned, allowlisted, freshness-
+checked liquidation-intelligence payload contract for the future Hammer
+adapter. It does not connect to Hammer yet. No Hammer endpoint, credentials or
+production payload have been provided, so Hammer intelligence is not used to
+rank or authorize trades at this stage. KINGS retains independent decision
+authority and manual-only execution.
+
+
+## Optional read-only market-data providers
+
+KINGS can optionally instantiate Blockmetric and BingX adapters during manager
+scans. They are disabled by default and expose no account, order, trade-placement
+or withdrawal methods.
+
+- `BLOCKMETRIC_ENABLED=true` and `BLOCKMETRIC_API_KEY` (server-side secret).
+  The manager requests a coin-filtered 24-hour liquidation summary for each
+  allowed symbol. It validates the documented `longUsd`, `shortUsd` and
+  `updatedAt` fields and applies a bounded +/-2 corroboration adjustment only
+  when total liquidation volume is at least USD 100,000 and one side is at
+  least 1.5 times the other. This is not a standalone signal trigger. Keyless
+  access is disabled unless `BLOCKMETRIC_ALLOW_KEYLESS=true`; keyless use has
+  strict daily quotas and requires attribution (`Data by Blockmetric`).
+- `BINGX_ENABLED=true`. Public premium-index and open-interest endpoints are
+  requested for each allowed symbol; no BingX API key is required for these
+  public market-data endpoints. A small funding-rate ranking adjustment is
+  applied only when the documented symbol, `time` or `updateTime` timestamp
+  and `lastFundingRate` field validate and the data is fresh. Open-interest
+  values are separately checked for symbol, positive quantity and freshness. Missing, stale,
+  malformed or mismatched data produces a neutral adjustment. This is a
+  corroboration/tie-breaker only, not an independent trade trigger.
+
+Provider failures do not stop the Binance technical scan. Provider health is
+reported separately. No live provider account connection has been verified by
+this source package alone.
+
+## Cross-provider consensus validation (V1.2 addition)
+
+`kings.consensus` evaluates two distinct directional intelligence domains:
+BingX funding-rate crowding and Blockmetric liquidation imbalance. Each domain
+contributes at most one vote. BingX open interest is participation context only,
+not a directional vote. Provider adapters must first pass their existing schema,
+symbol and freshness validation; missing, stale, malformed or neutral evidence
+is excluded.
+
+Consensus reports supporting/opposing domains, coverage, agreement ratio, strength
+and a bounded ranking adjustment (maximum +/-3.2 points). One provider alone is
+LIMITED; strong corroboration requires both independent domains to agree.
+Conflicting evidence is labelled MIXED and reduces the net adjustment. The score
+is a heuristic ranking modifier, not a calibrated win probability. Consensus never creates a trade, suppresses a technical candidate,
+changes the independent long/short, countertrend, reversal or swing engines, or
+replaces General Manager arbitration. Binance technical structure remains the
+primary source of candidate eligibility. The consensus result is included in
+scan output and signal notifications.
+
+## Live price observation
+
+The existing Binance market stream now forwards one-second mark-price updates
+into a separate observer. It alerts when a stored signal entry zone or
+structural invalidation is touched, and when a user-registered open trade's
+stop or target price is observed. It deliberately does not report TP/SL events
+for an unfilled signal. Touch alerts are persisted and deduplicated. `/health`
+exposes event count, last event time, observed source-to-receipt delay and
+notification failures.
+They explicitly do not establish order fills, stop execution or TP execution;
+only user-confirmed trade events establish those facts. The stream observer
+uses mark-price updates rather than every aggTrade tick to avoid unnecessary
+SQLite work.
+
+## Remaining integration work
+
+- Hammer REST/WebSocket adapter and production payload contract; Hammer is not
+  assumed to be live or available.
+- Forward/out-of-sample calibration of the implemented independent daily swing
+  generator, consensus weighting and manager arbitration.
+- End-to-end continuous monitoring has not been verified against a live Binance stream and Telegram destination; local unit tests cover event observation and deduplication only.
+- Deployment-specific health/readiness, persistent-volume and alert-delivery
+  verification on the Oracle host.
