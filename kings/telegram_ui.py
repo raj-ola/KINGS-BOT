@@ -3,13 +3,14 @@
 import json
 
 from .config import settings
-from .notifications import answer_callback, edit_message, send_dashboard
+from .notifications import answer_callback, edit_message, notify, send_dashboard
 from .telegram_formatting import (
     _performance_html,
     _safe,
     _number,
     dashboard_keyboard,
     dashboard_rich_buttons,
+    trade_event_message,
 )
 
 SECTIONS = {
@@ -154,6 +155,7 @@ def dashboard_content(section, store):
             _wrap(f"Resolved outcomes: <b>{denominator}</b>", rich),
             _wrap(f"Confirmed trades: <b>{stats.get('confirmed_trades', stats.get('trades', 0))}</b>", rich),
             _wrap("Choose a view below. Signal observations never imply an exchange fill.", rich),
+            _wrap("Manual logging: /take &lt;signal_id&gt; &lt;fill&gt; &lt;quantity&gt; · /event &lt;trade_id&gt; &lt;event&gt; &lt;price&gt; [quantity] · /help", rich),
         ]
         title = "MAIN DASHBOARD"
     elif section == "open":
@@ -170,7 +172,7 @@ def dashboard_content(section, store):
         body = _trade_rows(rows, rich=rich) or [_wrap("No confirmed closed trades.", rich)]
         title = "TRADE HISTORY"
     elif section == "performance":
-        body = [_performance_html(stats, rich=rich)] + _performance_breakdown(stats, "symbol", rich=rich) + _performance_breakdown(stats, "side", rich=rich)
+        body = [_performance_html(stats, rich=rich)] + _performance_breakdown(stats, "symbol", rich=rich) + _performance_breakdown(stats, "side", rich=rich) + _performance_breakdown(stats, "method", rich=rich)
         title = "PERFORMANCE"
     elif section == "engines":
         body = _engine_lines(stats, rich=rich)
@@ -194,6 +196,7 @@ def dashboard_content(section, store):
             _wrap(f"Resolved outcomes: <b>{denominator}</b>", rich),
             _wrap(f"Confirmed trades: <b>{stats.get('confirmed_trades', stats.get('trades', 0))}</b>", rich),
             _wrap("Choose a view below. Signal observations never imply an exchange fill.", rich),
+            _wrap("Manual logging: /take &lt;signal_id&gt; &lt;fill&gt; &lt;quantity&gt; · /event &lt;trade_id&gt; &lt;event&gt; &lt;price&gt; [quantity] · /help", rich),
         ]
     elif section == "open":
         rows = store.trades(open_only=True)[:12]
@@ -206,7 +209,7 @@ def dashboard_content(section, store):
         rows = [row for row in store.trades() if row.get("status") == "CLOSED"][:12]
         body = _trade_rows(rows, rich=rich) or [_wrap("No confirmed closed trades.", rich)]
     elif section == "performance":
-        body = [_performance_html(stats, rich=rich)] + _performance_breakdown(stats, "symbol", rich=rich) + _performance_breakdown(stats, "side", rich=rich)
+        body = [_performance_html(stats, rich=rich)] + _performance_breakdown(stats, "symbol", rich=rich) + _performance_breakdown(stats, "side", rich=rich) + _performance_breakdown(stats, "method", rich=rich)
     elif section == "engines":
         body = _engine_lines(stats, rich=rich)
     else:
@@ -219,6 +222,108 @@ def dashboard_content(section, store):
 
 def dashboard_text(section, store):
     return dashboard_content(section, store)[0]
+
+
+COMMAND_HELP = (
+    "KINGS manual trade logging (no order is placed):\n\n"
+    "/take <signal_id> <actual_fill_price> <filled_quantity>\n"
+    "Example format: /take SIGNAL_ID FILL_PRICE FILLED_QUANTITY\n\n"
+    "/event <trade_id> <event_type> <actual_price> [quantity]\n"
+    "Partial TP: /event TRADE_ID TP1_PARTIAL_CONFIRMED FILL_PRICE EXITED_QUANTITY\n"
+    "Stop: /event TRADE_ID STRUCTURAL_SL_CONFIRMED FILL_PRICE\n"
+    "Breakeven exit: /event TRADE_ID BREAKEVEN_STOP_CONFIRMED FILL_PRICE\n"
+    "Full target: /event TRADE_ID TP1_CONFIRMED FILL_PRICE\n\n"
+    "Use actual fills only. A market-price touch is not a confirmed trade.")
+
+
+async def _trade_command_reply(message):
+    await notify(message)
+    return {"ok": True, "command_reply": True}
+
+
+async def _handle_trade_command(command, parts, store):
+    if command == "/help":
+        return await _trade_command_reply(COMMAND_HELP)
+
+    if command == "/take":
+        if len(parts) != 4:
+            return await _trade_command_reply(
+                "Usage: /take <signal_id> <actual_fill_price> <filled_quantity>\n"
+                "Example format: /take SIGNAL_ID FILL_PRICE FILLED_QUANTITY\n"
+                "Run this only after the entry actually fills.")
+        try:
+            signal_id = int(parts[1])
+            entry_price = float(parts[2])
+            quantity = float(parts[3])
+            signal = store.get_signal(signal_id)
+            if signal is None:
+                return await _trade_command_reply(f"Signal {signal_id} was not found.")
+            existing = next((row for row in store.trades(open_only=True)
+                             if row.get("source_signal_id") == signal_id), None)
+            if existing:
+                return await _trade_command_reply(
+                    f"Signal {signal_id} already has open trade #{existing['id']}. "
+                    "Use /event to record its next confirmed fill.")
+            payload = _parse_payload(signal)
+            targets = payload.get("targets") or []
+            trade_id = store.add_trade({
+                "symbol": signal.get("symbol"),
+                "side": signal.get("side"),
+                "entry_price": entry_price,
+                "quantity": quantity,
+                "stop_price": payload.get("stop"),
+                "targets": targets,
+                "source_signal_id": signal_id,
+                "notes": "User-confirmed fill recorded through Telegram /take.",
+            })
+        except (TypeError, ValueError, KeyError) as exc:
+            return await _trade_command_reply(f"Trade not recorded: {exc}")
+
+        trade = next((row for row in store.trades() if row["id"] == trade_id), {})
+        plain, rich = trade_event_message(
+            trade,
+            {"event_type": "USER_CONFIRMED_FILL", "price": entry_price, "quantity": quantity},
+            activation=True,
+        )
+        await notify(
+            plain,
+            reply_markup=dashboard_keyboard(compact=True),
+            rich_html=rich,
+            parse_mode="HTML",
+        )
+        return {"ok": True, "trade_id": trade_id}
+
+    if command == "/event":
+        if len(parts) not in (4, 5):
+            return await _trade_command_reply(
+                "Usage: /event <trade_id> <event_type> <actual_price> [quantity]\n"
+                "Example: /event 12 TP1_PARTIAL_CONFIRMED 90.10 0.20\n"
+                "For a partial exit, include the quantity that actually filled.")
+        try:
+            trade_id = int(parts[1])
+            event_type = parts[2].upper()
+            price = float(parts[3])
+            quantity = float(parts[4]) if len(parts) == 5 else None
+            event_id = store.event(
+                trade_id, event_type, price=price, quantity=quantity,
+                notes="User-confirmed fill recorded through Telegram /event.",
+            )
+            trade = next((row for row in store.trades() if row["id"] == trade_id), {})
+            event = next((row for row in store.trade_events(trade_id)
+                          if row.get("id") == event_id), {})
+        except (TypeError, ValueError, KeyError) as exc:
+            return await _trade_command_reply(f"Trade update not recorded: {exc}")
+
+        plain, rich = trade_event_message(trade, event)
+        await notify(
+            plain,
+            reply_markup=dashboard_keyboard(compact=True),
+            rich_html=rich,
+            parse_mode="HTML",
+        )
+        return {"ok": True, "trade_id": trade_id, "event_id": event_id}
+
+    return {"ok": True, "ignored": True}
 
 
 async def handle_update(update, store):
@@ -262,6 +367,18 @@ async def handle_update(update, store):
         return {"ok": True, "ignored": True}
     text = message.get("text", "")
     command = text.split(maxsplit=1)[0].split("@", 1)[0] if isinstance(text, str) and text else ""
+    if command in {"/take", "/event", "/help"}:
+        chat = message.get("chat") or {}
+        sender = message.get("from") or {}
+        chat_id = chat.get("id")
+        if (
+            chat.get("type") != "private"
+            or chat_id is None
+            or str(chat_id) != str(settings.telegram_chat_id)
+            or str(sender.get("id")) != str(chat_id)
+        ):
+            return {"ok": False, "reason": "Manual trade commands require the authorized private chat."}
+        return await _handle_trade_command(command, text.split(), store)
     if command not in {"/start", "/dashboard"}:
         return {"ok": True, "ignored": True}
     chat = message.get("chat") or {}

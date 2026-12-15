@@ -134,3 +134,132 @@ def test_start_command_sends_main_dashboard_to_authorized_chat(tmp_path, monkeyp
         assert "MAIN DASHBOARD" in sent[0][1]
     finally:
         store.close()
+
+
+def command_message(text, *, chat_id=12345, sender_id=12345, chat_type="private"):
+    return {"message": {
+        "text": text,
+        "chat": {"id": chat_id, "type": chat_type},
+        "from": {"id": sender_id},
+    }}
+
+
+def seed_actionable_signal(store):
+    outcome = store.add_signal({
+        "symbol": "AAVEUSDT", "side": "SHORT", "method": "4H_BREAKDOWN_RETEST",
+        "entry_low": 86.0, "entry_high": 86.5, "stop": 87.5,
+        "targets": [82.0, 80.0, 78.0], "setup_level": 86.25,
+        "rationale": "Confirmed pivot breakdown and retest.",
+        "grade": "RULE-QUALIFIED", "status": "ACTIONABLE_SIGNAL",
+        "source_candle_close": 1770000000000,
+    })
+    return outcome["signal_id"]
+
+
+def authorize_telegram_test(monkeypatch, sent):
+    monkeypatch.setattr(telegram_ui.settings, "telegram_bot_token", "test-token")
+    monkeypatch.setattr(telegram_ui.settings, "telegram_chat_id", "12345")
+
+    async def fake_notify(message, *args, **kwargs):
+        sent.append(message)
+        return True
+
+    monkeypatch.setattr(telegram_ui, "notify", fake_notify)
+
+
+def test_take_command_records_actual_fill_and_links_signal(tmp_path, monkeypatch):
+    store = Store(tmp_path / "telegram-take.sqlite3")
+    sent = []
+    authorize_telegram_test(monkeypatch, sent)
+    try:
+        signal_id = seed_actionable_signal(store)
+        result = asyncio.run(handle_update(
+            command_message(f"/take {signal_id} 86.30 0.42"), store
+        ))
+        trade = store.trades(open_only=True)[0]
+        assert result["ok"] is True
+        assert result["trade_id"] == trade["id"]
+        assert trade["source_signal_id"] == signal_id
+        assert trade["entry_price"] == 86.3
+        assert trade["quantity"] == 0.42
+        assert trade["stop_price"] == 87.5
+        assert "USER-CONFIRMED ACTIVATION" in sent[0]
+    finally:
+        store.close()
+
+
+def test_take_command_is_idempotently_guarded_against_open_duplicate(tmp_path, monkeypatch):
+    store = Store(tmp_path / "telegram-take-duplicate.sqlite3")
+    sent = []
+    authorize_telegram_test(monkeypatch, sent)
+    try:
+        signal_id = seed_actionable_signal(store)
+        first = asyncio.run(handle_update(
+            command_message(f"/take {signal_id} 86.30 0.42"), store
+        ))
+        second = asyncio.run(handle_update(
+            command_message(f"/take {signal_id} 86.31 0.42"), store
+        ))
+        assert first["ok"] is True and second["ok"] is True
+        assert len(store.trades(open_only=True)) == 1
+        assert "already has open trade" in sent[-1]
+    finally:
+        store.close()
+
+
+def test_event_command_records_partial_exit_price_and_quantity(tmp_path, monkeypatch):
+    store = Store(tmp_path / "telegram-event.sqlite3")
+    sent = []
+    authorize_telegram_test(monkeypatch, sent)
+    try:
+        trade_id = store.add_trade({
+            "symbol": "AAVEUSDT", "side": "SHORT", "entry_price": 100,
+            "quantity": 2, "stop_price": 110, "targets": [90, 80, 70],
+        })
+        result = asyncio.run(handle_update(
+            command_message(f"/event {trade_id} TP1_PARTIAL_CONFIRMED 90 0.5"), store
+        ))
+        trade = store.trades(open_only=True)[0]
+        event = store.trade_events(trade_id)[-1]
+        assert result == {"ok": True, "trade_id": trade_id, "event_id": event["id"]}
+        assert event["event_type"] == "TP1_PARTIAL_CONFIRMED"
+        assert event["price"] == 90
+        assert event["quantity"] == 0.5
+        assert trade["remaining_quantity"] == 1.5
+        assert "CONFIRMED TRADE UPDATE" in sent[0]
+    finally:
+        store.close()
+
+
+def test_trade_commands_require_configured_private_chat(tmp_path, monkeypatch):
+    store = Store(tmp_path / "telegram-command-auth.sqlite3")
+    sent = []
+    authorize_telegram_test(monkeypatch, sent)
+    try:
+        signal_id = seed_actionable_signal(store)
+        result = asyncio.run(handle_update(command_message(
+            f"/take {signal_id} 86.30 0.42", chat_id=-12345,
+            sender_id=555, chat_type="group",
+        ), store))
+        assert result["ok"] is False
+        assert store.trades() == []
+        assert sent == []
+    finally:
+        store.close()
+
+
+def test_raw_text_is_ignored_and_help_lists_short_commands(tmp_path, monkeypatch):
+    store = Store(tmp_path / "telegram-command-help.sqlite3")
+    sent = []
+    authorize_telegram_test(monkeypatch, sent)
+    try:
+        ignored = asyncio.run(handle_update(
+            command_message("I entered AAVE and it hit TP1"), store
+        ))
+        help_result = asyncio.run(handle_update(command_message("/help"), store))
+        assert ignored == {"ok": True, "ignored": True}
+        assert help_result["command_reply"] is True
+        assert "/take <signal_id> <actual_fill_price> <filled_quantity>" in sent[0]
+        assert "/event <trade_id> <event_type> <actual_price> [quantity]" in sent[0]
+    finally:
+        store.close()
