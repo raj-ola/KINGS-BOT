@@ -117,3 +117,28 @@ def test_performance_rates_include_persisted_invalid_opportunities(tmp_path):
         assert stats["by"]["engine"]["4H"]["wins"] == 1
     finally:
         store.close()
+
+
+def test_signal_to_confirmed_trade_outcome_round_trip_keeps_engine(tmp_path):
+    store = Store(tmp_path / "round-trip.sqlite3")
+    try:
+        cursor = store.db.execute(
+            "INSERT INTO signals (signal_key,symbol,side,method,status,payload,created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("round-trip", "AAVEUSDT", "SHORT", "SWING_1D", "ACTIONABLE_SIGNAL",
+             '{"engine":"SWING"}', "2026-12-15T00:00:00+00:00"),
+        )
+        signal_id = cursor.lastrowid
+        trade_id = store.add_trade({
+            "symbol": "AAVEUSDT", "side": "SHORT", "entry_price": 100,
+            "quantity": 2, "stop_price": 110, "targets": [90],
+            "source_signal_id": signal_id,
+        })
+        store.event(trade_id, "TP1_CONFIRMED", price=90)
+        trade = store.trades()[0]
+        assert trade["source_signal_id"] == signal_id
+        assert trade["engine"] == "SWING"
+        assert trade["outcome"] == "WIN"
+        assert store.performance()["by"]["engine"]["SWING"]["wins"] == 1
+    finally:
+        store.close()
