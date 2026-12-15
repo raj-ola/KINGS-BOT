@@ -15,6 +15,8 @@ from .models import SYMBOLS
 from .trade_rules import validate_trade
 from .telegram_ui import handle_update
 from .telegram_polling import TelegramUpdatePoller
+from .notifications import notify
+from .telegram_formatting import dashboard_keyboard, trade_event_message
 
 
 logging.basicConfig(
@@ -126,6 +128,8 @@ class EventIn(BaseModel):
         "BREAKEVEN_STOP_CONFIRMED",
         "FULL_TP_CONFIRMED",
         "CLOSED",
+        "STOP_REVISED",
+        "BREAKEVEN_PROTECTION_SET",
     ]
     price: float | None = Field(
         default=None,
@@ -315,10 +319,31 @@ async def add_trade(
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
+    trade = next((row for row in manager.store.trades() if row["id"] == trade_id), {})
+    plain, rich_html = trade_event_message(
+        trade,
+        {"event_type": "USER_CONFIRMED_FILL", "price": body.entry_price, "quantity": body.quantity},
+        activation=True,
+    )
+    dedupe_key = f"trade:{trade_id}:USER_CONFIRMED_FILL"
+    sent = False
+    if manager.store.claim_notification(dedupe_key):
+        try:
+            sent = await notify(
+                plain,
+                reply_markup=dashboard_keyboard(compact=True),
+                rich_html=rich_html,
+                parse_mode="HTML",
+            )
+        except TypeError:
+            sent = await notify(plain)
+        manager.store.complete_notification(dedupe_key, bool(sent))
+
     return {
         "trade_id": trade_id,
         "status": "OPEN",
         "execution_source": "USER_CONFIRMED",
+        "telegram_notified": bool(sent),
     }
 
 
@@ -331,7 +356,7 @@ async def add_event(
     auth(x_kings_token)
 
     try:
-        manager.store.event(
+        event_id = manager.store.event(
             trade_id,
             body.event_type,
             body.price,
@@ -341,8 +366,32 @@ async def add_event(
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
+    trade = next((row for row in manager.store.trades() if row["id"] == trade_id), {})
+    events = manager.store.trade_events(trade_id)
+    event = events[-1] if events else {
+        "event_type": body.event_type,
+        "price": body.price,
+        "quantity": body.quantity,
+    }
+    plain, rich_html = trade_event_message(trade, event)
+    dedupe_key = f"trade:{trade_id}:event:{event_id}"
+    sent = False
+    if manager.store.claim_notification(dedupe_key):
+        try:
+            sent = await notify(
+                plain,
+                reply_markup=dashboard_keyboard(compact=True),
+                rich_html=rich_html,
+                parse_mode="HTML",
+            )
+        except TypeError:
+            sent = await notify(plain)
+        manager.store.complete_notification(dedupe_key, bool(sent))
+
     return {
         "trade_id": trade_id,
         "event_recorded": True,
         "event_type": body.event_type,
+        "event_id": event_id,
+        "telegram_notified": bool(sent),
     }
