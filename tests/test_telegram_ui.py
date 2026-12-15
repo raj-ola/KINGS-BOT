@@ -42,7 +42,7 @@ def test_dashboard_offers_all_requested_views(tmp_path):
     store = Store(tmp_path / "dashboard-views.sqlite3")
     try:
         _, rich = dashboard_content("main", store)
-        for section in ("main", "open", "active", "history", "performance", "engines", "signals"):
+        for section in ("main", "open", "active", "history", "performance", "engines", "edge", "signals"):
             assert f'data="dash:{section}"' in rich
     finally:
         store.close()

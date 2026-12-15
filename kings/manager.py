@@ -737,6 +737,7 @@ class KingsManager:
                     )
 
             await self._manage_open_trades()
+            await self._notify_edge_reviews()
 
             status = "PARTIAL" if summary["errors"] else "OK"
 
@@ -1099,6 +1100,32 @@ class KingsManager:
                     "Could not manage trade id=%s",
                     trade.get("id"),
                 )
+
+    async def _notify_edge_reviews(self):
+        reporter = getattr(self.store, "edge_report", None)
+        if not callable(reporter):
+            return
+        report = reporter()
+        month = datetime.now(timezone.utc).strftime("%Y-%m")
+        for review in report.get("decay_reviews", []):
+            method = review["method"]
+            engine = review["engine"]
+            message = (
+                "KINGS · EDGE REVIEW\n\n"
+                f"{method} · {engine} · {review['symbol']} {review['side']}\n"
+                f"Recent {review['recent_sample']} confirmed trades: "
+                f"{review['recent_gross_expectancy_r']:.3f}R gross expectancy\n"
+                f"Prior {review['prior_sample']} confirmed trades: "
+                f"{review['prior_gross_expectancy_r']:.3f}R gross expectancy\n\n"
+                "Review this edge manually. KINGS has not changed any strategy rules. "
+                "Fees are not included."
+            )
+            await _notify_once(
+                self.store,
+                f"edge-review:{method}:{engine}:{month}",
+                message,
+                reply_markup=dashboard_keyboard(compact=True),
+            )
 
     async def close(self):
         try:

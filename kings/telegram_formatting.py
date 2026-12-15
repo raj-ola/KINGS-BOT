@@ -46,7 +46,10 @@ def dashboard_keyboard(*, legacy=False, compact=False):
             {"text": "PERFORMANCE", "callback_data": "dash:performance", "style": "success"},
             {"text": "ENGINE PERFORMANCE", "callback_data": "dash:engines"},
         ],
-        [{"text": "SIGNAL HISTORY", "callback_data": "dash:signals"}],
+        [
+            {"text": "EDGE REVIEW", "callback_data": "dash:edge", "style": "primary"},
+            {"text": "SIGNAL HISTORY", "callback_data": "dash:signals"},
+        ],
     ]
     if compact:
         rows = [
@@ -69,6 +72,7 @@ def dashboard_rich_buttons(*, compact=False):
         ("TRADE HISTORY", "history", "primary"),
         ("PERFORMANCE", "performance", "success"),
         ("ENGINE PERFORMANCE", "engines", "primary"),
+        ("EDGE REVIEW", "edge", "primary"),
         ("SIGNAL HISTORY", "signals", "primary"),
     ]
     if compact:

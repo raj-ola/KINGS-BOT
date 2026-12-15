@@ -14,7 +14,7 @@ from .telegram_formatting import (
 )
 
 SECTIONS = {
-    "main", "open", "active", "history", "performance", "engines", "signals",
+    "main", "open", "active", "history", "performance", "engines", "edge", "signals",
 }
 
 
@@ -103,6 +103,67 @@ def _engine_lines(stats, *, rich=False):
     return lines
 
 
+def _edge_lines(store, *, rich=False):
+    report = store.edge_report()
+    overall = report["overall"]
+    lines = [
+        _wrap("<b>EDGE REVIEW · CONFIRMED TRADES ONLY</b>", rich),
+        _wrap(f"Closed trade sample: {report['closed_confirmed_trades']}", rich),
+    ]
+    expectancy = overall.get("gross_expectancy_r")
+    drawdown = overall.get("max_drawdown_r")
+    lines.append(_wrap(
+        f"Overall gross expectancy: {_number(expectancy, 3)}R · "
+        f"Max drawdown: {_number(drawdown, 2)}R · "
+        f"Win rate: {overall.get('win_rate', 0):.1f}%",
+        rich,
+    ))
+    if not report["candidate_patterns"]:
+        lines.append(_wrap(
+            "No winning pattern sample yet. Log actual confirmed trades; no strategy changes are made automatically.",
+            rich,
+        ))
+    else:
+        lines.append(_wrap("<b>WINNING PATTERN OBSERVATIONS · LOSSES INCLUDED</b>", rich))
+        for row in report["candidate_patterns"][:5]:
+            factor = row.get("gross_profit_factor")
+            factor_text = f"{factor:.2f}" if factor is not None else "n/a"
+            label = "CANDIDATE" if row["candidate"] else "OBSERVE"
+            lines.append(_wrap(
+                f"<b>{_safe(row['method'])}</b> · {_safe(row['symbol'])} "
+                f"{_safe(row['side'])} · {_safe(row['grade'])}\n"
+                f"n={row['sample_size']} · W/L/BE {row['wins']}/{row['losses']}/{row['breakeven']} · "
+                f"Win {row['win_rate']:.1f}% · E {_number(row['gross_expectancy_r'], 3)}R · "
+                f"PF {factor_text} · DD {_number(row['max_drawdown_r'], 2)}R · "
+                f"{label} · {row['evidence']}",
+                rich,
+            ))
+        lines.append(_wrap(
+            f"Candidate requires {report['candidate_min_samples']} R-calculated trades and positive gross expectancy.",
+            rich,
+        ))
+    window = report["decay_window"]
+    if report["decay_reviews"]:
+        lines.append(_wrap("<b>RECENT EDGE REVIEW FLAGS</b>", rich))
+        for row in report["decay_reviews"][:5]:
+            lines.append(_wrap(
+                f"{_safe(row['method'])} · {_safe(row['engine'])} · "
+                f"{_safe(row['symbol'])} {_safe(row['side'])}: "
+                f"last {row['recent_sample']} trades {_number(row['recent_gross_expectancy_r'], 3)}R; "
+                f"prior {row['prior_sample']} {_number(row['prior_gross_expectancy_r'], 3)}R. "
+                "Review manually; no strategy rules changed.",
+                rich,
+            ))
+    else:
+        lines.append(_wrap(
+            f"Decay check: compare {window['recent']} recent trades with the prior "
+            f"{window['prior']}; at least {window['minimum_total']} closed trades per method are needed.",
+            rich,
+        ))
+    lines.append(_wrap("Metrics use gross P&L; fees are not recorded. They are review signals, not proof of a durable edge.", rich))
+    return lines
+
+
 def _performance_breakdown(stats, dimension, *, rich=False):
     rows = (stats or {}).get("by", {}).get(dimension, {})
     lines = [_wrap(f"<b>BY {dimension.upper()}</b>", rich)]
@@ -177,6 +238,9 @@ def dashboard_content(section, store):
     elif section == "engines":
         body = _engine_lines(stats, rich=rich)
         title = "ENGINE PERFORMANCE"
+    elif section == "edge":
+        body = _edge_lines(store, rich=rich)
+        title = "EDGE REVIEW"
     else:
         recent = getattr(store, "recent_signal_events", None)
         events = recent(limit=15) if callable(recent) else []
@@ -212,6 +276,8 @@ def dashboard_content(section, store):
         body = [_performance_html(stats, rich=rich)] + _performance_breakdown(stats, "symbol", rich=rich) + _performance_breakdown(stats, "side", rich=rich) + _performance_breakdown(stats, "method", rich=rich)
     elif section == "engines":
         body = _engine_lines(stats, rich=rich)
+    elif section == "edge":
+        body = _edge_lines(store, rich=rich)
     else:
         recent = getattr(store, "recent_signal_events", None)
         events = recent(limit=15) if callable(recent) else []
