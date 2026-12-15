@@ -322,6 +322,8 @@ class Store:
                     "outcome": "TEXT",
                     "engine": "TEXT",
                     "source_signal_method": "TEXT",
+                    "source_signal_snapshot": "TEXT",
+                    "initial_stop_price": "REAL",
                     "closed_at": "TEXT",
                 },
             )
@@ -331,6 +333,10 @@ class Store:
                 SET remaining_quantity = quantity
                 WHERE status = 'OPEN'
                   AND remaining_quantity IS NULL
+            """)
+            self.db.execute("""
+                UPDATE trades SET initial_stop_price=stop_price
+                WHERE initial_stop_price IS NULL
             """)
 
             self._ensure_columns(
@@ -1649,9 +1655,12 @@ class Store:
         now = utc_now()
         engine = data.get("engine")
         source_signal_method = data.get("source_signal_method")
+        source_signal_snapshot = data.get("source_signal_snapshot")
+        if isinstance(source_signal_snapshot, dict):
+            source_signal_snapshot = json.dumps(source_signal_snapshot)
 
         with self.lock:
-            if engine is None and data.get("source_signal_id") is not None:
+            if data.get("source_signal_id") is not None:
                 source = self.db.execute(
                     "SELECT method,payload FROM signals WHERE id=?",
                     (data["source_signal_id"],),
@@ -1659,16 +1668,11 @@ class Store:
                 if source:
                     source_signal_method = source_signal_method or source["method"]
                     try:
-                        engine = json.loads(source["payload"]).get("engine")
+                        source_payload = json.loads(source["payload"] or "{}")
+                        engine = engine or source_payload.get("engine")
+                        source_signal_snapshot = source_signal_snapshot or json.dumps(source_payload)
                     except (TypeError, ValueError, AttributeError):
-                        engine = None
-            elif data.get("source_signal_id") is not None and source_signal_method is None:
-                source = self.db.execute(
-                    "SELECT method FROM signals WHERE id=?",
-                    (data["source_signal_id"],),
-                ).fetchone()
-                if source:
-                    source_signal_method = source["method"]
+                        pass
             cur = self.db.execute("""
                 INSERT INTO trades
                 (
@@ -1678,16 +1682,18 @@ class Store:
                     quantity,
                     remaining_quantity,
                     stop_price,
+                    initial_stop_price,
                     targets,
                     status,
                     source_signal_id,
                     source_signal_method,
+                    source_signal_snapshot,
                     notes,
                     engine,
                     created_at,
                     updated_at
                 )
-                VALUES(?,?,?,?,?,?,?,'OPEN',?,?,?,?,?,?)
+                VALUES(?,?,?,?,?,?,?,?,'OPEN',?,?,?,?,?,?,?)
             """, (
                 data["symbol"],
                 data["side"],
@@ -1695,9 +1701,11 @@ class Store:
                 quantity,
                 quantity,
                 data["stop_price"],
+                data.get("initial_stop_price", data["stop_price"]),
                 json.dumps(data["targets"]),
                 data.get("source_signal_id"),
                 source_signal_method,
+                source_signal_snapshot,
                 data.get("notes", ""),
                 engine,
                 now,
@@ -2102,6 +2110,221 @@ class Store:
             ).fetchall()
 
             return [dict(row) for row in rows]
+
+    def edge_report(self, *, candidate_min_samples=10, prior_window=20, recent_window=10, month=None):
+        """Rank review candidates from confirmed wins and retain losses as checks."""
+        if month is not None:
+            try:
+                month_start = datetime.strptime(month, "%Y-%m").date()
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Month must use YYYY-MM format.") from exc
+            if month_start.strftime("%Y-%m") != month:
+                raise ValueError("Month must use YYYY-MM format.")
+            month_end = (
+                month_start.replace(year=month_start.year + 1, month=1)
+                if month_start.month == 12
+                else month_start.replace(month=month_start.month + 1)
+            )
+            month_filter = " AND date(COALESCE(closed_at,updated_at,created_at)) < ?"
+            month_params = (month_end.isoformat(),)
+        else:
+            month_filter = ""
+            month_params = ()
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT id,symbol,side,entry_price,quantity,stop_price,
+                       initial_stop_price,realized_pnl,outcome,status,engine,
+                       source_signal_method,source_signal_snapshot,created_at,closed_at
+                FROM trades
+                WHERE status='CLOSED' AND outcome IN ('WIN','LOSS','BREAKEVEN')
+            """ + month_filter + " ORDER BY COALESCE(closed_at,updated_at,created_at),id",
+                month_params,
+            ).fetchall()
+
+        cohorts = {}
+        decay_groups = {}
+        all_records = []
+        period_records = []
+        for raw in rows:
+            row = dict(raw)
+            try:
+                snapshot = json.loads(row.get("source_signal_snapshot") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                snapshot = {}
+            method = row.get("source_signal_method") or snapshot.get("method") or "UNLINKED"
+            engine = row.get("engine") or snapshot.get("engine") or "UNKNOWN"
+            grade = snapshot.get("grade") or "UNKNOWN"
+            risk_per_unit = abs(float(row.get("entry_price") or 0) - float(
+                row.get("initial_stop_price") or row.get("stop_price") or 0
+            ))
+            quantity = float(row.get("quantity") or 0)
+            risk_amount = risk_per_unit * quantity
+            pnl = float(row.get("realized_pnl") or 0)
+            gross_r = pnl / risk_amount if risk_amount > 0 else None
+            item = {
+                "id": int(row["id"]), "symbol": row.get("symbol") or "UNKNOWN",
+                "side": row.get("side") or "UNKNOWN", "method": method,
+                "engine": engine, "grade": grade, "outcome": row["outcome"],
+                "gross_pnl": pnl, "gross_r": gross_r,
+                "closed_at": row.get("closed_at") or row.get("created_at"),
+            }
+            all_records.append(item)
+            item_month = str(item["closed_at"] or "")[:7]
+            if month is None or item_month == month:
+                period_records.append(item)
+                key = (method, engine, item["symbol"], item["side"], grade)
+                cohorts.setdefault(key, []).append(item)
+            decay_key = (method, engine, item["symbol"], item["side"])
+            decay_groups.setdefault(decay_key, []).append(item)
+
+        def summarize(records):
+            count = len(records)
+            wins = sum(item["outcome"] == "WIN" for item in records)
+            losses = sum(item["outcome"] == "LOSS" for item in records)
+            breakeven = sum(item["outcome"] == "BREAKEVEN" for item in records)
+            pnls = [item["gross_pnl"] for item in records]
+            r_values = [item["gross_r"] for item in records if item["gross_r"] is not None]
+            positive = sum(value for value in pnls if value > 0)
+            negative = abs(sum(value for value in pnls if value < 0))
+            cumulative_r = 0.0
+            peak_r = 0.0
+            max_drawdown_r = 0.0
+            for value in r_values:
+                cumulative_r += value
+                peak_r = max(peak_r, cumulative_r)
+                max_drawdown_r = max(max_drawdown_r, peak_r - cumulative_r)
+            return {
+                "sample_size": count, "wins": wins, "losses": losses,
+                "breakeven": breakeven,
+                "win_rate": wins / count * 100 if count else 0.0,
+                "gross_expectancy_r": sum(r_values) / len(r_values) if r_values else None,
+                "gross_r_sample_size": len(r_values),
+                "max_drawdown_r": max_drawdown_r if r_values else None,
+                "gross_profit_factor": positive / negative if negative else None,
+                "gross_profit": positive, "gross_loss": negative,
+            }
+
+        candidates = []
+        for key, records in cohorts.items():
+            stats = summarize(records)
+            expectancy = stats["gross_expectancy_r"]
+            stats.update({
+                "method": key[0], "engine": key[1], "symbol": key[2],
+                "side": key[3], "grade": key[4],
+                "candidate": bool(
+                    stats["gross_r_sample_size"] >= candidate_min_samples
+                    and stats["wins"] > 0
+                    and expectancy is not None and expectancy > 0
+                    and (stats["gross_profit_factor"] is None or stats["gross_profit_factor"] > 1)
+                ),
+                "evidence": "LIMITED" if stats["sample_size"] < 20 else "LARGER SAMPLE",
+            })
+            if stats["wins"]:
+                candidates.append(stats)
+        candidates.sort(
+            key=lambda row: (
+                row["candidate"],
+                row["gross_expectancy_r"] if row["gross_expectancy_r"] is not None else -math.inf,
+                row["wins"],
+            ),
+            reverse=True,
+        )
+
+        breakdowns = {}
+        for dimension in ("symbol", "side", "engine", "method"):
+            grouped = {}
+            for item in all_records:
+                label = str(item.get(dimension) or "UNKNOWN")
+                grouped.setdefault(label, []).append(item)
+            breakdowns[dimension] = []
+            for label, records in sorted(grouped.items()):
+                stats = summarize(records)
+                stats[dimension] = label
+                breakdowns[dimension].append(stats)
+
+        decay_reviews = []
+        min_decay_sample = prior_window + recent_window
+        for (method, engine, symbol, side), records in decay_groups.items():
+            r_records = [item for item in records if item["gross_r"] is not None]
+            if len(r_records) < min_decay_sample:
+                continue
+            prior = r_records[-min_decay_sample:-recent_window]
+            recent = r_records[-recent_window:]
+            prior_mean = sum(item["gross_r"] for item in prior) / len(prior)
+            recent_mean = sum(item["gross_r"] for item in recent) / len(recent)
+            if prior_mean > 0 and recent_mean <= 0:
+                decay_reviews.append({
+                    "method": method, "engine": engine,
+                    "symbol": symbol, "side": side,
+                    "prior_sample": len(prior), "recent_sample": len(recent),
+                    "prior_gross_expectancy_r": prior_mean,
+                    "recent_gross_expectancy_r": recent_mean,
+                    "last_trade_id": r_records[-1]["id"],
+                    "flag": "REVIEW_RECENT_DECAY",
+                })
+
+        total = summarize(period_records)
+        return {
+            "month": month,
+            "status": "INSUFFICIENT_DATA" if len(period_records) < candidate_min_samples else "REVIEW",
+            "closed_confirmed_trades": len(period_records),
+            "candidate_min_samples": candidate_min_samples,
+            "decay_window": {"prior": prior_window, "recent": recent_window,
+                             "minimum_total": min_decay_sample},
+            "overall": total,
+            "breakdowns": breakdowns,
+            "candidate_patterns": candidates[:10],
+            "decay_reviews": decay_reviews,
+            "net_metrics_available": False,
+        }
+
+    def monthly_opportunity_summary(self, month):
+        """Summarize terminal opportunities for a month, separate from trades."""
+        try:
+            month_start = datetime.strptime(month, "%Y-%m").date()
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Month must use YYYY-MM format.") from exc
+        if month_start.strftime("%Y-%m") != month:
+            raise ValueError("Month must use YYYY-MM format.")
+        month_end = (
+            month_start.replace(year=month_start.year + 1, month=1)
+            if month_start.month == 12
+            else month_start.replace(month=month_start.month + 1)
+        )
+        params = (month_start.isoformat(), month_end.isoformat())
+        with self.lock:
+            archived = self.db.execute("""
+                SELECT lifecycle_status, SUM(opportunity_count) AS count,
+                       SUM(entry_touch_count) AS entry_touches
+                FROM opportunity_outcome_archive
+                WHERE month = ?
+                GROUP BY lifecycle_status
+            """, (month,)).fetchall()
+            current = self.db.execute("""
+                SELECT s.lifecycle_status, COUNT(*) AS count,
+                       SUM(CASE WHEN EXISTS (
+                           SELECT 1 FROM market_touch_events AS m
+                           WHERE m.owner_type='SIGNAL' AND m.owner_id=s.id
+                             AND m.event_type='ENTRY_ZONE_TOUCH'
+                       ) THEN 1 ELSE 0 END) AS entry_touches
+                FROM signals AS s
+                WHERE s.lifecycle_status IN ('INVALIDATED','EXPIRED')
+                  AND date(COALESCE(s.updated_at,s.created_at)) >= ?
+                  AND date(COALESCE(s.updated_at,s.created_at)) < ?
+                GROUP BY s.lifecycle_status
+            """, params).fetchall()
+
+        totals = {
+            "invalidated": {"count": 0, "observed_entry_touches": 0},
+            "expired": {"count": 0, "observed_entry_touches": 0},
+        }
+        for row in [*archived, *current]:
+            key = str(row["lifecycle_status"]).lower()
+            if key not in totals:
+                continue
+            totals[key]["count"] += int(row["count"] or 0)
+            totals[key]["observed_entry_touches"] += int(row["entry_touches"] or 0)
+        return totals
 
     def update_best(self, trade_id, best):
         if (

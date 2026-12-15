@@ -42,7 +42,7 @@ def test_dashboard_offers_all_requested_views(tmp_path):
     store = Store(tmp_path / "dashboard-views.sqlite3")
     try:
         _, rich = dashboard_content("main", store)
-        for section in ("main", "open", "active", "history", "performance", "engines", "signals"):
+        for section in ("main", "open", "active", "history", "performance", "engines", "edge", "signals"):
             assert f'data="dash:{section}"' in rich
     finally:
         store.close()
@@ -261,5 +261,23 @@ def test_raw_text_is_ignored_and_help_lists_short_commands(tmp_path, monkeypatch
         assert help_result["command_reply"] is True
         assert "/take <signal_id> <actual_fill_price> <filled_quantity>" in sent[0]
         assert "/event <trade_id> <event_type> <actual_price> [quantity]" in sent[0]
+        assert "/monthly YYYY-MM" in sent[0]
+    finally:
+        store.close()
+
+
+def test_monthly_command_sends_copyable_review_to_authorized_private_chat(tmp_path, monkeypatch):
+    store = Store(tmp_path / "monthly-command.sqlite3")
+    sent = []
+    authorize_telegram_test(monkeypatch, sent)
+    try:
+        result = asyncio.run(handle_update(
+            command_message("/monthly 2026-12"), store
+        ))
+        assert result == {"ok": True, "command_reply": True}
+        assert len(sent) == 1
+        assert sent[0].startswith("KINGS MONTHLY STRATEGY REVIEW · 2026-12")
+        assert "Sample: 0 · Wins: 0 · Losses: 0 · Breakeven: 0" in sent[0]
+        assert "strategy rules automatically" in sent[0]
     finally:
         store.close()

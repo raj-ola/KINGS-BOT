@@ -1,6 +1,7 @@
 """Authenticated Telegram dashboard and in-place callback navigation."""
 
 import json
+import re
 
 from .config import settings
 from .notifications import answer_callback, edit_message, notify, send_dashboard
@@ -14,7 +15,7 @@ from .telegram_formatting import (
 )
 
 SECTIONS = {
-    "main", "open", "active", "history", "performance", "engines", "signals",
+    "main", "open", "active", "history", "performance", "engines", "edge", "signals",
 }
 
 
@@ -103,6 +104,67 @@ def _engine_lines(stats, *, rich=False):
     return lines
 
 
+def _edge_lines(store, *, rich=False):
+    report = store.edge_report()
+    overall = report["overall"]
+    lines = [
+        _wrap("<b>EDGE REVIEW · CONFIRMED TRADES ONLY</b>", rich),
+        _wrap(f"Closed trade sample: {report['closed_confirmed_trades']}", rich),
+    ]
+    expectancy = overall.get("gross_expectancy_r")
+    drawdown = overall.get("max_drawdown_r")
+    lines.append(_wrap(
+        f"Overall gross expectancy: {_number(expectancy, 3)}R · "
+        f"Max drawdown: {_number(drawdown, 2)}R · "
+        f"Win rate: {overall.get('win_rate', 0):.1f}%",
+        rich,
+    ))
+    if not report["candidate_patterns"]:
+        lines.append(_wrap(
+            "No winning pattern sample yet. Log actual confirmed trades; no strategy changes are made automatically.",
+            rich,
+        ))
+    else:
+        lines.append(_wrap("<b>WINNING PATTERN OBSERVATIONS · LOSSES INCLUDED</b>", rich))
+        for row in report["candidate_patterns"][:5]:
+            factor = row.get("gross_profit_factor")
+            factor_text = f"{factor:.2f}" if factor is not None else "n/a"
+            label = "CANDIDATE" if row["candidate"] else "OBSERVE"
+            lines.append(_wrap(
+                f"<b>{_safe(row['method'])}</b> · {_safe(row['symbol'])} "
+                f"{_safe(row['side'])} · {_safe(row['grade'])}\n"
+                f"n={row['sample_size']} · W/L/BE {row['wins']}/{row['losses']}/{row['breakeven']} · "
+                f"Win {row['win_rate']:.1f}% · E {_number(row['gross_expectancy_r'], 3)}R · "
+                f"PF {factor_text} · DD {_number(row['max_drawdown_r'], 2)}R · "
+                f"{label} · {row['evidence']}",
+                rich,
+            ))
+        lines.append(_wrap(
+            f"Candidate requires {report['candidate_min_samples']} R-calculated trades and positive gross expectancy.",
+            rich,
+        ))
+    window = report["decay_window"]
+    if report["decay_reviews"]:
+        lines.append(_wrap("<b>RECENT EDGE REVIEW FLAGS</b>", rich))
+        for row in report["decay_reviews"][:5]:
+            lines.append(_wrap(
+                f"{_safe(row['method'])} · {_safe(row['engine'])} · "
+                f"{_safe(row['symbol'])} {_safe(row['side'])}: "
+                f"last {row['recent_sample']} trades {_number(row['recent_gross_expectancy_r'], 3)}R; "
+                f"prior {row['prior_sample']} {_number(row['prior_gross_expectancy_r'], 3)}R. "
+                "Review manually; no strategy rules changed.",
+                rich,
+            ))
+    else:
+        lines.append(_wrap(
+            f"Decay check: compare {window['recent']} recent trades with the prior "
+            f"{window['prior']}; at least {window['minimum_total']} closed trades per method are needed.",
+            rich,
+        ))
+    lines.append(_wrap("Metrics use gross P&L; fees are not recorded. They are review signals, not proof of a durable edge.", rich))
+    return lines
+
+
 def _performance_breakdown(stats, dimension, *, rich=False):
     rows = (stats or {}).get("by", {}).get(dimension, {})
     lines = [_wrap(f"<b>BY {dimension.upper()}</b>", rich)]
@@ -177,6 +239,9 @@ def dashboard_content(section, store):
     elif section == "engines":
         body = _engine_lines(stats, rich=rich)
         title = "ENGINE PERFORMANCE"
+    elif section == "edge":
+        body = _edge_lines(store, rich=rich)
+        title = "EDGE REVIEW"
     else:
         recent = getattr(store, "recent_signal_events", None)
         events = recent(limit=15) if callable(recent) else []
@@ -212,6 +277,8 @@ def dashboard_content(section, store):
         body = [_performance_html(stats, rich=rich)] + _performance_breakdown(stats, "symbol", rich=rich) + _performance_breakdown(stats, "side", rich=rich) + _performance_breakdown(stats, "method", rich=rich)
     elif section == "engines":
         body = _engine_lines(stats, rich=rich)
+    elif section == "edge":
+        body = _edge_lines(store, rich=rich)
     else:
         recent = getattr(store, "recent_signal_events", None)
         events = recent(limit=15) if callable(recent) else []
@@ -224,6 +291,80 @@ def dashboard_text(section, store):
     return dashboard_content(section, store)[0]
 
 
+def monthly_report_text(month, store):
+    """Create a copyable monthly review from confirmed outcomes and lifecycle data."""
+    report = store.edge_report(month=month)
+    opportunities = store.monthly_opportunity_summary(month)
+    overall = report["overall"]
+    sample = int(report["closed_confirmed_trades"])
+    win_rate = f"{overall['win_rate']:.1f}%" if sample else "n/a"
+    expectancy = overall.get("gross_expectancy_r")
+    profit_factor = overall.get("gross_profit_factor")
+    drawdown = overall.get("max_drawdown_r")
+
+    lines = [
+        f"KINGS MONTHLY STRATEGY REVIEW · {month}",
+        "",
+        "CONFIRMED CLOSED TRADES (actual fills only)",
+        f"Sample: {sample} · Wins: {overall['wins']} · Losses: {overall['losses']} · Breakeven: {overall['breakeven']}",
+        f"Win rate: {win_rate} · Gross expectancy: {_number(expectancy, 3)}R",
+        f"Gross profit factor: {_number(profit_factor, 2)} · Max drawdown: {_number(drawdown, 2)}R",
+        f"Realized gross P&L: {_number(overall['gross_profit'] - overall['gross_loss'], 6)}",
+        "",
+        "INVALID / EXPIRED OPPORTUNITIES (separate; never counted as trades)",
+        f"Invalidated: {opportunities['invalidated']['count']} · Expired: {opportunities['expired']['count']}",
+        f"Observed entry touches: {opportunities['invalidated']['observed_entry_touches'] + opportunities['expired']['observed_entry_touches']} (price observation only; not proof of execution)",
+    ]
+
+    if sample < 20:
+        lines.extend(["", "Evidence note: small sample; use for observation only, not strategy tuning."])
+    else:
+        lines.extend(["", "OUTCOME BREAKDOWN · confirmed trades only"])
+        for dimension in ("engine", "symbol", "side"):
+            rows = report["breakdowns"].get(dimension, [])
+            if not rows:
+                lines.append(f"{dimension.title()}: no confirmed outcomes")
+                continue
+            values = []
+            for row in rows[:5]:
+                value = row.get("gross_expectancy_r")
+                values.append(
+                    f"{row[dimension]} n={row['sample_size']} W/L/BE="
+                    f"{row['wins']}/{row['losses']}/{row['breakeven']} "
+                    f"WR={row['win_rate']:.1f}% Exp={_number(value, 2)}R"
+                )
+            lines.append(f"{dimension.title()}: " + "; ".join(values))
+
+    candidates = report["candidate_patterns"]
+    if candidates:
+        lines.extend(["", "PATTERN CANDIDATES · wins surfaced, losses retained"])
+        for row in candidates[:5]:
+            label = "CANDIDATE" if row["candidate"] else "OBSERVATION ONLY"
+            lines.append(
+                f"{label}: {row['method']} · {row['engine']} · {row['symbol']} {row['side']} "
+                f"n={row['sample_size']} W/L/BE={row['wins']}/{row['losses']}/{row['breakeven']} "
+                f"Exp={_number(row['gross_expectancy_r'], 2)}R DD={_number(row['max_drawdown_r'], 2)}R"
+            )
+    else:
+        lines.extend(["", "No confirmed pattern observations for this month."])
+
+    if report["decay_reviews"]:
+        lines.extend(["", "POSSIBLE EDGE DECAY · historical lookback through month end; review manually"])
+        for row in report["decay_reviews"][:5]:
+            lines.append(
+                f"{row['method']} · {row['engine']} · {row['symbol']} {row['side']}: "
+                f"prior {row['prior_sample']} trades {_number(row['prior_gross_expectancy_r'], 2)}R; "
+                f"recent {row['recent_sample']} trades {_number(row['recent_gross_expectancy_r'], 2)}R"
+            )
+
+    lines.extend([
+        "",
+        "Gross metrics exclude fees (fee data unavailable). Invalid/expired opportunities are not execution outcomes.",
+        "This report supports joint review; it does not change strategy rules automatically.",
+    ])
+    return "\n".join(lines)
+
+
 COMMAND_HELP = (
     "KINGS manual trade logging (no order is placed):\n\n"
     "/take <signal_id> <actual_fill_price> <filled_quantity>\n"
@@ -233,7 +374,8 @@ COMMAND_HELP = (
     "Stop: /event TRADE_ID STRUCTURAL_SL_CONFIRMED FILL_PRICE\n"
     "Breakeven exit: /event TRADE_ID BREAKEVEN_STOP_CONFIRMED FILL_PRICE\n"
     "Full target: /event TRADE_ID TP1_CONFIRMED FILL_PRICE\n\n"
-    "Use actual fills only. A market-price touch is not a confirmed trade.")
+    "Use actual fills only. A market-price touch is not a confirmed trade.\n\n"
+    "/monthly YYYY-MM — copyable strategy review for a calendar month.")
 
 
 async def _trade_command_reply(message):
@@ -244,6 +386,18 @@ async def _trade_command_reply(message):
 async def _handle_trade_command(command, parts, store):
     if command == "/help":
         return await _trade_command_reply(COMMAND_HELP)
+
+    if command == "/monthly":
+        if len(parts) != 2 or re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", parts[1]) is None:
+            return await _trade_command_reply(
+                "Usage: /monthly YYYY-MM\nExample: /monthly 2026-12"
+            )
+        month = parts[1]
+        try:
+            report = monthly_report_text(month, store)
+        except ValueError:
+            return await _trade_command_reply("Month must use YYYY-MM format.")
+        return await _trade_command_reply(report)
 
     if command == "/take":
         if len(parts) != 4:
@@ -367,7 +521,7 @@ async def handle_update(update, store):
         return {"ok": True, "ignored": True}
     text = message.get("text", "")
     command = text.split(maxsplit=1)[0].split("@", 1)[0] if isinstance(text, str) and text else ""
-    if command in {"/take", "/event", "/help"}:
+    if command in {"/take", "/event", "/help", "/monthly"}:
         chat = message.get("chat") or {}
         sender = message.get("from") or {}
         chat_id = chat.get("id")
