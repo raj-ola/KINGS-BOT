@@ -55,8 +55,12 @@ async def handle_update(update, store):
     message = callback.get("message") or {}
     chat = message.get("chat") or {}
     chat_id = chat.get("id")
-    if chat_id is None or not settings.telegram_bot_token:
-        return {"ok": False, "reason": "Telegram callback is incomplete."}
+    if (
+        chat_id is None
+        or not settings.telegram_bot_token
+        or str(chat_id) != str(settings.telegram_chat_id)
+    ):
+        return {"ok": False, "reason": "Telegram callback chat is unauthorized or incomplete."}
     base = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
     keyboard = {"inline_keyboard": [[
         {"text": "Open trades", "callback_data": "dash:open"},

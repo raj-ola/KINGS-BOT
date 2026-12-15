@@ -14,6 +14,7 @@ from .manager import KingsManager
 from .models import SYMBOLS
 from .trade_rules import validate_trade
 from .telegram_ui import handle_update
+from .telegram_polling import TelegramUpdatePoller
 
 
 logging.basicConfig(
@@ -22,6 +23,7 @@ logging.basicConfig(
 
 manager = KingsManager()
 scheduler_task = None
+telegram_task = None
 
 
 async def scheduler():
@@ -37,9 +39,14 @@ async def scheduler():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global scheduler_task
+    global telegram_task
 
     await manager.start()
     scheduler_task = asyncio.create_task(scheduler())
+    if settings.telegram_bot_token and settings.telegram_updates_mode == "polling":
+        telegram_task = asyncio.create_task(
+            TelegramUpdatePoller(manager.store).run()
+        )
 
     try:
         yield
@@ -53,6 +60,15 @@ async def lifespan(app: FastAPI):
                 pass
             finally:
                 scheduler_task = None
+
+        if telegram_task is not None:
+            telegram_task.cancel()
+            try:
+                await telegram_task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                telegram_task = None
 
         await manager.close()
 

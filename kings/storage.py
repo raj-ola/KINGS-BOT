@@ -290,6 +290,11 @@ class Store:
               created_at TEXT NOT NULL,
               sent_at TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS telegram_updates(
+              update_id INTEGER PRIMARY KEY,
+              processed_at TEXT NOT NULL
+            );
             """)
 
             self._ensure_columns(
@@ -1509,6 +1514,27 @@ class Store:
                 ("SENT" if delivered else "FAILED", utc_now() if delivered else None, dedupe_key),
             )
             self.db.commit()
+
+    def claim_telegram_update(self, update_id):
+        """Persist inbound update deduplication before processing callbacks."""
+        with self.lock:
+            cursor = self.db.execute(
+                "INSERT OR IGNORE INTO telegram_updates (update_id,processed_at) "
+                "VALUES(?,?)", (int(update_id), utc_now())
+            )
+            self.db.execute(
+                "DELETE FROM telegram_updates WHERE update_id NOT IN "
+                "(SELECT update_id FROM telegram_updates ORDER BY update_id DESC LIMIT 1000)"
+            )
+            self.db.commit()
+            return cursor.rowcount == 1
+
+    def telegram_update_processed(self, update_id):
+        with self.lock:
+            return self.db.execute(
+                "SELECT 1 FROM telegram_updates WHERE update_id=?",
+                (int(update_id),),
+            ).fetchone() is not None
 
     def recent_signals(self, limit=50):
         """Return canonical opportunities, excluding merged duplicates."""

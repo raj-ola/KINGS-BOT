@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -11,6 +13,7 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     telegram_webhook_secret: str = ""
+    telegram_updates_mode: Literal["polling", "webhook"] = "polling"
     blockmetric_api_key: str = ""
     blockmetric_enabled: bool = False
     blockmetric_allow_keyless: bool = False
