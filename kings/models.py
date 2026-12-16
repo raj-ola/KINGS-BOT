@@ -38,6 +38,8 @@ class Candidate:
     engine: str | None = None
     manager_score: float | None = None
     cross_provider_consensus: dict | None = None
+    reference_price: float | None = None
+    trend_alignment: str | None = None
 
     def to_dict(self):
         return asdict(self)

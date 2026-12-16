@@ -26,6 +26,7 @@ def test_tp1_profit_then_remaining_quantity_at_breakeven_is_a_win(tmp_path):
         stats = store.performance()
         assert stats["wins"] == 1
         assert stats["win_rate"] == 100
+        assert stats["trade_outcomes"] == 1
     finally:
         store.close()
 
@@ -59,9 +60,11 @@ def test_sl_and_breakeven_are_classified_separately(tmp_path):
         stats = store.performance()
         assert stats["losses"] == 1
         assert stats["breakeven"] == 1
-        assert stats["loss_count"] == 2
-        assert stats["loss_rate"] == 100
-        assert stats["win_rate"] + stats["loss_rate"] + stats["invalid_rate"] == 100
+        assert stats["loss_count"] == 1
+        assert stats["loss_rate"] == 50
+        assert stats["breakeven_rate"] == 50
+        assert stats["win_rate"] + stats["loss_rate"] + stats["breakeven_rate"] == 100
+        assert stats["invalid_rate"] == 0
     finally:
         store.close()
 
@@ -117,12 +120,36 @@ def test_performance_rates_include_persisted_invalid_opportunities(tmp_path):
         stats = store.performance()
         assert stats["trades"] == 1
         assert stats["opportunities"] == 2
-        assert stats["resolved_outcomes"] == 2
-        assert stats["win_rate"] == 50
+        assert stats["resolved_outcomes"] == 1
+        assert stats["trade_outcomes"] == 1
+        assert stats["win_rate"] == 100
         assert stats["loss_rate"] == 0
         assert stats["invalid_rate"] == 50
+        assert stats["by"]["symbol"]["AAVEUSDT"]["win_rate"] is None
+        assert stats["by"]["symbol"]["AAVEUSDT"]["invalid_rate"] == 100
         assert stats["by"]["symbol"]["NEARUSDT"]["wins"] == 1
         assert stats["by"]["engine"]["4H"]["wins"] == 1
+    finally:
+        store.close()
+
+
+def test_invalid_opportunities_do_not_create_trade_win_or_loss_rates(tmp_path):
+    store = Store(tmp_path / "invalid-only-rates.sqlite3")
+    try:
+        store.db.execute(
+            "INSERT INTO signals (signal_key,symbol,side,method,status,payload,created_at,"
+            "lifecycle_status,revision,generation) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("expired-only", "NEARUSDT", "LONG", "4H_TEST", "EXPIRED", "{}",
+             "2026-12-15T00:00:00+00:00", "EXPIRED", 1, 1),
+        )
+        store.db.commit()
+        stats = store.performance()
+        assert stats["trade_outcomes"] == 0
+        assert stats["resolved_outcomes"] == 0
+        assert stats["opportunities"] == 1
+        assert stats["win_rate"] is None
+        assert stats["loss_rate"] is None
+        assert stats["invalid_rate"] == 100
     finally:
         store.close()
 

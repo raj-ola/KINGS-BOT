@@ -97,23 +97,32 @@ def dashboard_rich_buttons(*, compact=False):
 
 def _performance_html(stats, *, rich):
     stats = stats or {}
-    denominator = int(stats.get("resolved_outcomes") or stats.get("opportunities") or 0)
+    denominator = int(stats.get("trade_outcomes", stats.get("resolved_outcomes", 0)) or 0)
+    opportunity_denominator = int(stats.get("opportunities") or 0)
     wins = int(stats.get("wins") or 0)
     sl_losses = int(stats.get("losses") or 0)
     breakeven = int(stats.get("breakeven") or 0)
     invalid = int(stats.get("invalid") or 0)
     invalidated = int(stats.get("invalidated") or 0)
     expired = int(stats.get("expired") or 0)
-    loss_count = int(stats.get("loss_count", sl_losses + breakeven))
-    rows = [_section("KINGS PERFORMANCE | RESOLVED OUTCOMES", rich)]
+    loss_count = int(stats.get("loss_count", sl_losses))
+    rows = [_section("KINGS PERFORMANCE | CONFIRMED TRADES AND OPPORTUNITIES", rich)]
     if denominator:
         rows.extend([
             f"Win rate: <b>{wins}/{denominator} · {float(stats.get('win_rate') or 0):.1f}%</b>",
-            f"Loss rate: <b>{loss_count}/{denominator} · {float(stats.get('loss_rate') or 0):.1f}%</b> (SL {sl_losses}; BE {breakeven})",
-            f"Invalid opportunities: <b>{invalid}/{denominator} · {float(stats.get('invalid_rate') or 0):.1f}%</b> (invalidated {invalidated}; expired {expired})",
+            f"Loss rate: <b>{loss_count}/{denominator} · {float(stats.get('loss_rate') or 0):.1f}%</b> (SL {sl_losses})",
+            f"Breakeven rate: <b>{breakeven}/{denominator} · {float(stats.get('breakeven_rate') or 0):.1f}%</b>",
         ])
     else:
-        rows.append("No resolved outcomes yet (sample: 0).")
+        rows.append("Win/loss rates unavailable (0 confirmed closed trade outcomes).")
+    if opportunity_denominator:
+        rows.append(
+            f"Invalid opportunities: <b>{invalid}/{opportunity_denominator} · "
+            f"{float(stats.get('invalid_rate') or 0):.1f}%</b> "
+            f"(invalidated {invalidated}; expired {expired}; not trade fills)"
+        )
+    else:
+        rows.append("No invalidated or expired opportunities recorded.")
     rows.extend([
         _divider(rich),
         _section("CONFIRMED TRADE ACCOUNTING", rich),
@@ -135,9 +144,28 @@ def signal_message(candidate, *, liquidity=None, stats=None, event_label="NEW SI
     timeframe = _get(candidate, "timeframe") or ("4H" if str(method).startswith("4H") else "1D SWING" if str(method).startswith("SWING") else "UNKNOWN TIMEFRAME")
     grade = _get(candidate, "grade", "UNRATED")
     status = str(_get(candidate, "status", "ACTIONABLE_SIGNAL")).replace("_", " ")
-    status_marker = "🟢" if "ACTIONABLE" in status.upper() else "🟠" if "APPROACH" in status.upper() else "⚪"
     entry_low = _get(candidate, "entry_low")
     entry_high = _get(candidate, "entry_high")
+    reference_price = _get(candidate, "reference_price")
+    entry_state_line = None
+    try:
+        reference_value = float(reference_price)
+        low_value = float(entry_low)
+        high_value = float(entry_high)
+        if not all(math.isfinite(value) for value in (reference_value, low_value, high_value)):
+            raise ValueError
+        if low_value <= reference_value <= high_value:
+            status = "PRICE IN ENTRY ZONE"
+            entry_state_line = "Entry state: price is in zone; confirm any actual fill manually."
+        elif (side == "LONG" and reference_value > high_value) or (side == "SHORT" and reference_value < low_value):
+            status = "WAIT FOR ENTRY ZONE"
+            entry_state_line = "Entry state: wait for price to reach this zone; do not chase."
+        else:
+            status = "PRICE THROUGH ENTRY ZONE"
+            entry_state_line = "Entry state: price moved through the zone; wait for a fresh reassessment."
+    except (TypeError, ValueError):
+        pass
+    status_marker = "🟢" if "ACTIONABLE" in status.upper() else "🟠" if any(x in status.upper() for x in ("APPROACH", "ENTRY ZONE", "THROUGH ENTRY")) else "⚪"
     entry_mid = None
     try:
         entry_mid = (float(entry_low) + float(entry_high)) / 2
@@ -212,6 +240,11 @@ def signal_message(candidate, *, liquidity=None, stats=None, event_label="NEW SI
             "<i>Manual execution only. No exchange order was placed.</i>",
             _divider(rich), _performance_html(stats, rich=rich),
         ])
+        if entry_state_line:
+            top.insert(7, _safe(entry_state_line))
+        trend_alignment = _get(candidate, "trend_alignment")
+        if trend_alignment:
+            top.insert(top.index(_safe(reason)) + 1, _safe(f"EMA trend alignment: {trend_alignment}"))
         if rich:
             return "".join(f"<p>{line}</p>" if not line.startswith(("<h3>", "<h1>", "<hr/>", "<p>", "<b>KINGS", "<b>TRADE", "<b>TARGETS", "<b>SETUP", "<b>KINGS PERFORMANCE", "<b>CONFIRMED", "<i>")) else line for line in top)
         return "\n\n".join(top)

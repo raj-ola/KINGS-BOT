@@ -54,7 +54,7 @@ def test_breakout_retest_uses_previously_broken_pivot(monkeypatch):
         "pivots",
         lambda candles: ([(40, 108.0)], [(35, 95.0)])
     )
-    monkeypatch.setattr(strategy, "ema", lambda values, period: 100.0)
+    monkeypatch.setattr(strategy, "ema", lambda values, period: 101.0 if period == 20 else 100.0)
 
     candles = make_candles(
         Candle(58, 109, 112, 109, 111, 1000, 59),
@@ -73,6 +73,7 @@ def test_breakout_retest_uses_previously_broken_pivot(monkeypatch):
     assert context["status"] == "OK"
     assert len(retests) == 1
     assert retests[0].side == "LONG"
+    assert retests[0].trend_alignment == "WITH_TREND"
     assert retests[0].stop < retests[0].entry_low
     assert retests[0].targets[0] > retests[0].entry_high
 
@@ -105,6 +106,7 @@ def test_breakdown_retest_uses_previously_broken_pivot(monkeypatch):
     assert context["status"] == "OK"
     assert len(retests) == 1
     assert retests[0].side == "SHORT"
+    assert retests[0].trend_alignment == "NEUTRAL_TREND"
     assert retests[0].stop > retests[0].entry_high
     assert retests[0].targets[0] < retests[0].entry_low
 
@@ -124,3 +126,4 @@ def test_countertrend_recovery_sweep_reclaim_is_not_vetoed_by_ema_regime(monkeyp
     recovery = [c for c in candidates if c.method == "4H_COUNTERTREND_SWEEP_RECLAIM"]
     assert context["bearish_4h_context"] is True
     assert recovery and recovery[0].side == "LONG"
+    assert recovery[0].trend_alignment == "COUNTERTREND"

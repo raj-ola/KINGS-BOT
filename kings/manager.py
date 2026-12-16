@@ -540,6 +540,9 @@ class KingsManager:
                         swing_context = {"status": "UNAVAILABLE", "error": type(swing_exc).__name__}
                         log.warning("Independent swing scan unavailable for %s (%s).", symbol, type(swing_exc).__name__)
 
+                    for candidate in candidates:
+                        candidate.reference_price = float(price)
+
                     external = await self._external_market_context(symbol)
                     if external.get("sources", {}).get("blockmetric", {}).get("status") == "RESPONSE_VALIDATED":
                         summary["providers"]["blockmetric"] = "RESPONSE_VALIDATED"
