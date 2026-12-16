@@ -64,6 +64,8 @@ async def main(*, telegram_test: bool = False) -> int:
                         )
                         results[f"blockmetric:{symbol}"] = {
                             "status": "PASS", "age_seconds": normalized["age_seconds"],
+                            "latest_event_age_seconds": normalized.get("event_age_seconds"),
+                            "freshness_basis": normalized.get("freshness_basis"),
                             "commercial": normalized.get("commercial"),
                             "attribution": normalized.get("attribution"),
                         }

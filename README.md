@@ -167,9 +167,11 @@ or withdrawal methods.
 - `BLOCKMETRIC_ENABLED=true` and `BLOCKMETRIC_API_KEY` (server-side secret).
   The manager requests a coin-filtered 24-hour liquidation summary for each
   allowed symbol. It validates the documented `longUsd`, `shortUsd` and
-  `updatedAt` fields and applies a bounded +/-2 corroboration adjustment only
-  when total liquidation volume is at least USD 100,000 and one side is at
-  least 1.5 times the other. This is not a standalone signal trigger. Keyless
+  `updatedAt` fields and the full 24-hour/hourly coverage when the last
+  liquidation event is older than the short freshness window. It applies a
+  bounded +/-2 corroboration adjustment only when total liquidation volume is
+  at least USD 100,000 and one side is at least 1.5 times the other. This is
+  not a standalone signal trigger. Keyless
   access is disabled unless `BLOCKMETRIC_ALLOW_KEYLESS=true`; keyless use has
   strict daily quotas and requires attribution (`Data by Blockmetric`).
 - `BINGX_ENABLED=true`. Public premium-index and open-interest endpoints are
