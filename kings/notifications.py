@@ -87,9 +87,33 @@ def _without_button_styles(markup):
     }
 
 
-async def notify(message: str, reply_markup=None, *, rich_html=None, parse_mode=None) -> bool:
+async def notify(
+    message: str, reply_markup=None, *, rich_html=None, parse_mode=None,
+    retention_store=None, retention_category=None, retention_group=None,
+) -> bool:
     if not settings.telegram_bot_token or not settings.telegram_chat_id:
         return False
+    if retention_category is not None:
+        # Use sendMessage for retained notices because its response includes the
+        # message_id required by Telegram's deleteMessage method.
+        sent, result = await _send_message(message, reply_markup, parse_mode=parse_mode)
+        if sent:
+            response_message = result.get("result") if isinstance(result, dict) else None
+            message_id = response_message.get("message_id") if isinstance(response_message, dict) else None
+            record = getattr(retention_store, "record_telegram_message_for_retention", None)
+            if isinstance(message_id, int) and not isinstance(message_id, bool) and callable(record):
+                try:
+                    record(
+                        settings.telegram_chat_id,
+                        message_id,
+                        retention_category,
+                        retention_group=retention_group,
+                    )
+                except Exception:
+                    log.exception("Could not register a Telegram message for scheduled deletion.")
+            else:
+                log.warning("Telegram message was sent without a deletion record.")
+        return sent
     if rich_html:
         response, result = await telegram_request(
             "sendRichMessage",
@@ -108,6 +132,22 @@ async def notify(message: str, reply_markup=None, *, rich_html=None, parse_mode=
         log.info("Telegram Rich Messages are unavailable; using HTML message fallback.")
     sent, _ = await _send_message(message, reply_markup, parse_mode=parse_mode)
     return sent
+
+
+async def delete_message(chat_id, message_id):
+    """Delete one previously tracked outgoing bot message without logging IDs."""
+    if not settings.telegram_bot_token:
+        return False
+    response, result = await telegram_request(
+        "deleteMessage", {"chat_id": chat_id, "message_id": message_id}
+    )
+    if response is not None and _api_ok(response, result):
+        return True
+    description = str(result.get("description", "")).lower() if isinstance(result, dict) else ""
+    if "message to delete not found" in description:
+        return True
+    log.warning("Telegram scheduled message deletion failed; it will be retried.")
+    return False
 
 
 async def edit_message(chat_id, message_id, message, *, rich_html=None, reply_markup=None):
