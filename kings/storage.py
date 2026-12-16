@@ -1600,6 +1600,24 @@ class Store:
 
             return [dict(row) for row in rows]
 
+    def active_signals(self, symbols=None):
+        """Return every canonical opportunity still under lifecycle monitoring."""
+        query = (
+            "SELECT * FROM signals "
+            "WHERE lifecycle_status IN ('ACTIVE','WATCHING') "
+            "AND lifecycle_status != 'SUPERSEDED'"
+        )
+        params = ()
+        if symbols:
+            symbols = tuple(sorted(set(symbols)))
+            placeholders = ",".join("?" for _ in symbols)
+            query += f" AND symbol IN ({placeholders})"
+            params = symbols
+        query += " ORDER BY symbol, id DESC"
+        with self.lock:
+            rows = self.db.execute(query, params).fetchall()
+            return [dict(row) for row in rows]
+
     def get_signal(self, signal_id):
         with self.lock:
             row = self.db.execute(

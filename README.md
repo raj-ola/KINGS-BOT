@@ -13,6 +13,7 @@ KINGS is an independent signal-generation and trade-management service for **NEA
 - Stores signals, user-confirmed live trades and lifecycle events in SQLite.
 - Tracks MFE, giveback and remaining target runway when price observations are available.
 - Sends Telegram notifications when configured.
+- Sends a persisted hourly review after each successful scheduled scan, showing active/watching setups, current price versus entry, and manual pending-order guidance.
 - Exposes a small authenticated HTTP API, liveness endpoint and scan-readiness endpoint.
 - **Never places, modifies or cancels exchange orders.** Execution remains manual.
 
@@ -114,6 +115,7 @@ Do not infer current exposure from these records. Confirm live positions with th
 - Do not default to HOLD solely because the original stop has not been touched.
 - Preserve runner potential: partial profit-taking must not automatically close the entire position. The user decides and confirms actual exits.
 - Alerts: new signal, approaching entry, entry-zone touch observed, user-confirmed fill, TP1/TP2/TP3, stop, invalidation, expiry and closure.
+- Hourly signal reviews distinguish an unreached entry, an observed entry-zone touch, a price that has moved through the zone, and a setup no longer requalified by the latest scan. KINGS cannot inspect or cancel exchange orders; users must confirm fills and manage pending limits manually.
 - Price touch is not a fill. Only user confirmation or authorized private execution records can establish a live fill.
 - Post-stop: close the exact lifecycle and independently rescan both directions; no revenge trading.
 - Missed-opportunity audit: classify a miss only when evidence supports it (untracked zone, over-filtering, missing retest review, stale data, schedule latency or user placement delay).

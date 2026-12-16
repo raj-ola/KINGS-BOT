@@ -101,11 +101,12 @@ def test_liquidity_assessment_failure_does_not_suppress_technical_signal(
     assert result["status"] == "OK"
     assert result["new_signals"] == 1
     assert manager.store.signals == [candidate]
-    assert len(messages) == 1
+    assert len(messages) == 2
     assert "KINGS · NEW SIGNAL" in messages[0]
     assert "🟢 <b>LONG | NEARUSDT</b>" in messages[0]
     assert "Liquidity: UNAVAILABLE" in messages[0]
     assert "Simulated liquidity assessment failure" not in messages[0]
+    assert "HOURLY OPPORTUNITY REVIEW" in messages[1]
     assert manager.store.run_record[0] == "OK"
     assessment = result["symbols"]["NEARUSDT"]["liquidity"]["assessments"][0]
     assert assessment["status"] == "UNAVAILABLE"
