@@ -90,17 +90,25 @@ def _engine_lines(stats, *, rich=False):
         return [_wrap("No resolved engine outcomes yet.", rich)]
     lines = []
     for engine, row in sorted(by_engine.items()):
-        denominator = int(row.get("resolved_outcomes") or 0)
-        if denominator:
+        trade_denominator = int(row.get("trade_outcomes", row.get("resolved_outcomes", 0)) or 0)
+        opportunity_denominator = int(row.get("opportunities") or 0)
+        if trade_denominator:
             lines.append(_wrap(
-                f"<b>{_safe(engine)}</b> · n={denominator} · "
-                f"Win {row.get('wins', 0)}/{denominator} ({row.get('win_rate', 0):.1f}%) · "
-                f"Loss {row.get('loss_count', 0)}/{denominator} ({row.get('loss_rate', 0):.1f}%) · "
-                f"Invalid {row.get('invalid', 0)}/{denominator} ({row.get('invalid_rate', 0):.1f}%)",
+                f"<b>{_safe(engine)}</b> · confirmed outcomes n={trade_denominator} · "
+                f"Win {row.get('wins', 0)}/{trade_denominator} ({row.get('win_rate', 0):.1f}%) · "
+                f"Loss {row.get('losses', 0)}/{trade_denominator} ({row.get('loss_rate', 0):.1f}%) · "
+                f"BE {row.get('breakeven', 0)}/{trade_denominator} ({row.get('breakeven_rate', 0):.1f}%) · "
+                f"Invalid opportunities {row.get('invalid', 0)}/{opportunity_denominator} "
+                f"({row.get('invalid_rate', 0):.1f}%)",
                 rich,
             ))
         else:
-            lines.append(_wrap(f"<b>{_safe(engine)}</b> · No resolved outcomes (n=0).", rich))
+            lines.append(_wrap(
+                f"<b>{_safe(engine)}</b> · No confirmed trade outcomes (n=0) · "
+                f"Invalid opportunities {row.get('invalid', 0)}/{opportunity_denominator} "
+                f"({row.get('invalid_rate', 0):.1f}%).",
+                rich,
+            ))
     return lines
 
 
@@ -171,16 +179,22 @@ def _performance_breakdown(stats, dimension, *, rich=False):
     if not rows:
         return lines + [_wrap("No resolved samples.", rich)]
     for label, item in sorted(rows.items()):
-        denominator = int(item.get("resolved_outcomes") or 0)
-        if denominator:
+        trade_denominator = int(item.get("trade_outcomes", item.get("resolved_outcomes", 0)) or 0)
+        opportunity_denominator = int(item.get("opportunities") or 0)
+        if trade_denominator:
             lines.append(_wrap(
-                f"<b>{_safe(label)}</b> · n={denominator} · "
-                f"W {item.get('wins', 0)} · L {item.get('loss_count', 0)} · "
-                f"Invalid {item.get('invalid', 0)}",
+                f"<b>{_safe(label)}</b> · confirmed outcomes n={trade_denominator} · "
+                f"W {item.get('wins', 0)} · L {item.get('losses', 0)} · "
+                f"BE {item.get('breakeven', 0)} · Invalid opportunities "
+                f"{item.get('invalid', 0)}/{opportunity_denominator}",
                 rich,
             ))
         else:
-            lines.append(_wrap(f"<b>{_safe(label)}</b> · n=0, no resolved outcomes", rich))
+            lines.append(_wrap(
+                f"<b>{_safe(label)}</b> · no confirmed trade outcomes · "
+                f"invalid opportunities {item.get('invalid', 0)}/{opportunity_denominator}",
+                rich,
+            ))
     return lines
 
 
@@ -210,11 +224,13 @@ def dashboard_content(section, store):
         active = [row for row in store.recent_signals(limit=100)
                   if row.get("lifecycle_status") in {"ACTIVE", "WATCHING"}]
         opens = store.trades(open_only=True)
-        denominator = int(stats.get("resolved_outcomes", stats.get("opportunities", 0)) or 0)
+        trade_outcomes = int(stats.get("trade_outcomes", stats.get("resolved_outcomes", 0)) or 0)
+        opportunities = int(stats.get("opportunities") or 0)
         body = [
             _wrap(f"Open trades: <b>{len(opens)}</b>", rich),
             _wrap(f"Active signals: <b>{len(active)}</b>", rich),
-            _wrap(f"Resolved outcomes: <b>{denominator}</b>", rich),
+            _wrap(f"Confirmed closed trade outcomes: <b>{trade_outcomes}</b>", rich),
+            _wrap(f"Resolved opportunities incl. invalid/expired: <b>{opportunities}</b>", rich),
             _wrap(f"Confirmed trades: <b>{stats.get('confirmed_trades', stats.get('trades', 0))}</b>", rich),
             _wrap("Choose a view below. Signal observations never imply an exchange fill.", rich),
             _wrap("Manual logging: /take &lt;signal_id&gt; &lt;fill&gt; &lt;quantity&gt; · /event &lt;trade_id&gt; &lt;event&gt; &lt;price&gt; [quantity] · /help", rich),
@@ -254,11 +270,13 @@ def dashboard_content(section, store):
         active = [row for row in store.recent_signals(limit=100)
                   if row.get("lifecycle_status") in {"ACTIVE", "WATCHING"}]
         opens = store.trades(open_only=True)
-        denominator = int(stats.get("resolved_outcomes", stats.get("opportunities", 0)) or 0)
+        trade_outcomes = int(stats.get("trade_outcomes", stats.get("resolved_outcomes", 0)) or 0)
+        opportunities = int(stats.get("opportunities") or 0)
         body = [
             _wrap(f"Open trades: <b>{len(opens)}</b>", rich),
             _wrap(f"Active signals: <b>{len(active)}</b>", rich),
-            _wrap(f"Resolved outcomes: <b>{denominator}</b>", rich),
+            _wrap(f"Confirmed closed trade outcomes: <b>{trade_outcomes}</b>", rich),
+            _wrap(f"Resolved opportunities incl. invalid/expired: <b>{opportunities}</b>", rich),
             _wrap(f"Confirmed trades: <b>{stats.get('confirmed_trades', stats.get('trades', 0))}</b>", rich),
             _wrap("Choose a view below. Signal observations never imply an exchange fill.", rich),
             _wrap("Manual logging: /take &lt;signal_id&gt; &lt;fill&gt; &lt;quantity&gt; · /event &lt;trade_id&gt; &lt;event&gt; &lt;price&gt; [quantity] · /help", rich),

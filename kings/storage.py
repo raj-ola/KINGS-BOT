@@ -2057,22 +2057,21 @@ class Store:
                 bucket["invalidated" if signal["lifecycle_status"] == "INVALIDATED" else "expired"] += int(signal["opportunity_count"])
 
         def finalize(bucket):
-            denominator = (
-                bucket["wins"] + bucket["losses"] + bucket["breakeven"]
-                + bucket["invalidated"] + bucket["expired"]
-            )
+            trade_outcomes = bucket["wins"] + bucket["losses"] + bucket["breakeven"]
             invalid_count = bucket["invalidated"] + bucket["expired"]
-            loss_count = bucket["losses"] + bucket["breakeven"]
+            opportunity_count = trade_outcomes + invalid_count
             return {
                 **bucket,
-                "trades": bucket["wins"] + bucket["losses"] + bucket["breakeven"],
-                "resolved_outcomes": denominator,
-                "loss_count": loss_count,
+                "trades": trade_outcomes,
+                "resolved_outcomes": trade_outcomes,
+                "trade_outcomes": trade_outcomes,
+                "opportunities": opportunity_count,
+                "loss_count": bucket["losses"],
                 "invalid": invalid_count,
-                "win_rate": bucket["wins"] / denominator * 100 if denominator else 0.0,
-                "loss_rate": loss_count / denominator * 100 if denominator else 0.0,
-                "breakeven_rate": bucket["breakeven"] / denominator * 100 if denominator else 0.0,
-                "invalid_rate": invalid_count / denominator * 100 if denominator else 0.0,
+                "win_rate": bucket["wins"] / trade_outcomes * 100 if trade_outcomes else None,
+                "loss_rate": bucket["losses"] / trade_outcomes * 100 if trade_outcomes else None,
+                "breakeven_rate": bucket["breakeven"] / trade_outcomes * 100 if trade_outcomes else None,
+                "invalid_rate": invalid_count / opportunity_count * 100 if opportunity_count else 0.0,
             }
 
         groups = {key: {label: finalize(bucket) for label, bucket in values.items()}
@@ -2080,23 +2079,24 @@ class Store:
         closed_count = sum(record.get("status") == "CLOSED" for record in records)
         open_count = sum(record.get("status") == "OPEN" for record in records)
         gross_pnl = sum(float(row.get("realized_pnl") or 0.0) for row in records)
-        loss_count = sl_losses + breakeven
+        trade_outcomes = wins + sl_losses + breakeven
         return {
             "trades": len(resolved_trades),
+            "trade_outcomes": trade_outcomes,
             "confirmed_trades": len(records),
             "open_positions": open_count,
             "closed_positions": closed_count,
             "partial_exits": int(partial_exits),
             "opportunities": total,
-            "resolved_outcomes": total,
+            "resolved_outcomes": trade_outcomes,
             "wins": wins,
             "losses": sl_losses,
-            "loss_count": loss_count,
+            "loss_count": sl_losses,
             "breakeven": breakeven,
             "invalid": invalid_total,
-            "win_rate": wins / total * 100 if total else 0.0,
-            "loss_rate": loss_count / total * 100 if total else 0.0,
-            "breakeven_rate": breakeven / total * 100 if total else 0.0,
+            "win_rate": wins / trade_outcomes * 100 if trade_outcomes else None,
+            "loss_rate": sl_losses / trade_outcomes * 100 if trade_outcomes else None,
+            "breakeven_rate": breakeven / trade_outcomes * 100 if trade_outcomes else None,
             "realized_gross_pnl": gross_pnl,
             "realized_pnl": gross_pnl,
             "invalidated": invalidated,

@@ -387,6 +387,12 @@ def analyze(symbol: str, candles: list[Candle], current_price: float):
     unique = {}
 
     for c in candidates:
+        if bullish:
+            c.trend_alignment = "WITH_TREND" if c.side == "LONG" else "COUNTERTREND"
+        elif bearish:
+            c.trend_alignment = "WITH_TREND" if c.side == "SHORT" else "COUNTERTREND"
+        else:
+            c.trend_alignment = "NEUTRAL_TREND"
         unique[(c.side, c.method)] = c
 
     return list(unique.values()), {

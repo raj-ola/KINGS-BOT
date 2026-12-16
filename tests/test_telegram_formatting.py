@@ -21,8 +21,10 @@ def test_long_signal_has_structured_sections_and_database_footer():
         candidate("LONG"),
         stats={
             "wins": 1, "losses": 0, "breakeven": 1, "invalidated": 1,
-            "expired": 0, "invalid": 1, "loss_count": 1,
-            "resolved_outcomes": 3, "win_rate": 33.3, "loss_rate": 33.3,
+                "expired": 0, "invalid": 1, "loss_count": 0,
+            "resolved_outcomes": 2, "trade_outcomes": 2,
+                "opportunities": 3,
+            "win_rate": 50.0, "loss_rate": 0.0, "breakeven_rate": 50.0,
             "invalid_rate": 33.3, "confirmed_trades": 2,
             "open_positions": 1, "closed_positions": 1,
             "partial_exits": 1, "realized_gross_pnl": 0.5,
@@ -33,7 +35,7 @@ def test_long_signal_has_structured_sections_and_database_footer():
     assert "TRADE PLAN" in fallback and "SETUP CONTEXT" in fallback
     assert "Gross R:R to TP1" in fallback and "Gross R:R to TP3" in fallback
     assert "Signal #7" in fallback and "Rev 2" in fallback
-    assert "SL 0; BE 1" in fallback
+    assert "Breakeven rate: <b>1/2 · 50.0%</b>" in fallback
     assert "Loss rate" in fallback and "Invalid opportunities" in fallback
     assert "Manual execution only. No exchange order was placed." in fallback
     assert "<hr/>" in rich
@@ -57,6 +59,29 @@ def test_consensus_line_explains_provider_availability_and_neutrality():
     assert "Blockmetric liquidation DISABLED" in fallback
 
 
+def test_signal_outside_entry_zone_is_labeled_wait_not_actionable():
+    item = candidate("LONG")
+    item.entry_low = 2.21
+    item.entry_high = 2.24
+    item.reference_price = 2.31
+    item.trend_alignment = "COUNTERTREND"
+    fallback, _ = signal_message(item, stats={})
+    assert "WAIT FOR ENTRY ZONE" in fallback
+    assert "wait for price to reach this zone; do not chase" in fallback
+    assert "EMA trend alignment: COUNTERTREND" in fallback
+    assert "ACTIONABLE SIGNAL" not in fallback
+
+
+def test_signal_inside_entry_zone_requires_manual_fill_confirmation():
+    item = candidate("LONG")
+    item.entry_low = 2.21
+    item.entry_high = 2.24
+    item.reference_price = 2.23
+    fallback, _ = signal_message(item, stats={})
+    assert "PRICE IN ENTRY ZONE" in fallback
+    assert "confirm any actual fill manually" in fallback
+
+
 def test_short_update_uses_red_indicator_and_escapes_untrusted_text():
     item = candidate("SHORT")
     item.rationale = "Pivot <rejected> & failed"
@@ -64,7 +89,7 @@ def test_short_update_uses_red_indicator_and_escapes_untrusted_text():
     assert "🔴 <b>SHORT | AAVEUSDT</b>" in fallback
     assert "SIGNAL UPDATE" in fallback
     assert "&lt;rejected&gt; &amp; failed" in fallback
-    assert "No resolved outcomes yet" in fallback
+    assert "Win/loss rates unavailable (0 confirmed closed trade outcomes)." in fallback
     assert "Win rate:" not in fallback
     assert "&lt;rejected&gt; &amp; failed" in rich
 

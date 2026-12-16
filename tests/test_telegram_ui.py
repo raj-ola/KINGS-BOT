@@ -17,7 +17,8 @@ def test_performance_view_uses_resolved_denominator_and_trade_accounting(tmp_pat
         performance = dashboard_text("performance", store)
         history = dashboard_text("history", store)
         assert "Win rate: <b>1/1 · 100.0%</b>" in performance
-        assert "Loss rate: <b>0/1 · 0.0%</b> (SL 0; BE 0)" in performance
+        assert "Loss rate: <b>0/1 · 0.0%</b> (SL 0)" in performance
+        assert "Breakeven rate: <b>0/1 · 0.0%</b>" in performance
         assert "Confirmed trades: 1 · Open: 0 · Closed: 1" in performance
         assert "Realized gross P&amp;L: <b>20</b>" in performance
         assert "Net P&amp;L: unavailable" in performance
@@ -31,9 +32,8 @@ def test_zero_record_performance_does_not_invent_rates(tmp_path):
     store = Store(tmp_path / "empty-telegram.sqlite3")
     try:
         text = dashboard_text("performance", store)
-        assert "No resolved outcomes yet (sample: 0)." in text
-        assert "Win rate:" not in text
-        assert "Loss rate:" not in text
+        assert "Win/loss rates unavailable (0 confirmed closed trade outcomes)." in text
+        assert "No invalidated or expired opportunities recorded." in text
     finally:
         store.close()
 
@@ -97,7 +97,7 @@ def test_callback_edits_existing_dashboard_and_validates_section(tmp_path, monke
         }, store))
         assert result == {"ok": True, "section": "performance"}
         assert edited[0][0:2] == (12345, 88)
-        assert "No resolved outcomes yet" in edited[0][2]
+        assert "Win/loss rates unavailable (0 confirmed closed trade outcomes)." in edited[0][2]
 
         rejected = asyncio.run(handle_update({
             "callback_query": {
