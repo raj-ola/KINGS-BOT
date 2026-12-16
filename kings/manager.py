@@ -5,6 +5,7 @@ import logging
 import math
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from .models import SYMBOLS, utc_now
 from .market_data import BinanceFuturesClient
@@ -13,6 +14,7 @@ from .storage import Store
 from .notifications import notify
 from .telegram_formatting import (
     dashboard_keyboard,
+    hourly_opportunity_review_message,
     lifecycle_message,
     signal_message,
 )
@@ -493,6 +495,124 @@ class KingsManager:
             if not sent:
                 summary["notification_failures"] += 1
 
+    async def _notify_hourly_opportunity_review(self, summary, now=None):
+        """Send one persisted, current-price review for each completed scan hour."""
+        scanned = summary.get("symbols") or {}
+        if not scanned and not summary.get("errors"):
+            return False
+
+        now = now or datetime.now(timezone.utc)
+        hour_key = now.astimezone(timezone.utc).strftime("%Y%m%d%H")
+        review_at = now.astimezone(ZoneInfo("Africa/Lagos")).strftime(
+            "%Y-%m-%d %H:%M WAT"
+        )
+        symbols = tuple(sorted(scanned))
+        active_getter = getattr(self.store, "active_signals", None)
+        if not symbols:
+            active = []
+        elif callable(active_getter):
+            active = active_getter(symbols=symbols)
+        else:
+            recent_getter = getattr(self.store, "recent_signals", None)
+            recent = recent_getter(limit=500) if callable(recent_getter) else []
+            active = [
+                row for row in recent
+                if row.get("lifecycle_status") in {"ACTIVE", "WATCHING"}
+                and row.get("symbol") in symbols
+            ]
+
+        opportunities = []
+        for row in active:
+            symbol = row.get("symbol")
+            side = str(row.get("side", "")).upper()
+            price = scanned.get(symbol, {}).get("price")
+            try:
+                payload = json.loads(row.get("payload") or "{}")
+                low = float(payload["entry_low"])
+                high = float(payload["entry_high"])
+                stop = float(payload["stop"])
+                targets = payload.get("targets") or []
+                tp1 = float(targets[0]) if targets else None
+                price = float(price)
+                values = [low, high, stop, price]
+                if tp1 is not None:
+                    values.append(tp1)
+                if (
+                    not all(math.isfinite(value) and value > 0 for value in values)
+                    or low > high
+                    or side not in {"LONG", "SHORT"}
+                ):
+                    raise ValueError("invalid signal geometry")
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                opportunities.append({
+                    **row,
+                    "entry_state": "Signal geometry or current price is unavailable; do not place or chase an order.",
+                })
+                continue
+
+            if low <= price <= high:
+                entry_state = (
+                    "ENTRY ZONE TOUCHED. Check your exchange for an actual fill; "
+                    "a price touch is not confirmation."
+                )
+                price_state = "inside entry zone"
+            elif (side == "LONG" and price > high) or (side == "SHORT" and price < low):
+                distance = (price - high) / high * 100 if side == "LONG" else (low - price) / low * 100
+                entry_state = (
+                    "Entry has not been reached. Wait; do not chase. A limit at the planned "
+                    "zone is still within this active setup, but verify it on your exchange."
+                )
+                price_state = f"{distance:.2f}% beyond zone; entry not reached"
+            else:
+                entry_state = (
+                    "Price moved through the entry zone against this setup. Check whether "
+                    "your limit filled; if still unfilled, cancel it and wait for reassessment."
+                )
+                distance = (low - price) / low * 100 if side == "LONG" else (price - high) / high * 100
+                price_state = f"{distance:.2f}% through zone"
+
+            opportunities.append({
+                **row,
+                "price": price,
+                "entry_low": low,
+                "entry_high": high,
+                "stop": stop,
+                "tp1": tp1,
+                "entry_state": entry_state,
+                "price_state": price_state,
+            })
+
+        chunks = [opportunities[index:index + 6] for index in range(0, len(opportunities), 6)] or [[]]
+        reviewed_symbols = ",".join(symbols) or "no-fresh-symbols"
+        all_sent = True
+        for index, chunk in enumerate(chunks, 1):
+            message, rich_html = hourly_opportunity_review_message(
+                review_at,
+                "PARTIAL" if summary.get("errors") else "OK",
+                chunk,
+                part=(index, len(chunks)),
+            )
+            dedupe_key = (
+                f"hourly-opportunity-review:{hour_key}:{reviewed_symbols}:"
+                f"part-{index}-of-{len(chunks)}"
+            )
+            try:
+                sent = await _notify_once(
+                    self.store,
+                    dedupe_key,
+                    message,
+                    rich_html=rich_html,
+                    reply_markup=dashboard_keyboard(compact=True),
+                )
+            except Exception:
+                log.exception("Hourly signal review could not be delivered.")
+                sent = False
+            if not sent:
+                all_sent = False
+                summary["notification_failures"] = int(summary.get("notification_failures", 0)) + 1
+        summary["hourly_opportunity_review"] = "DELIVERED" if all_sent else "FAILED"
+        return all_sent
+
     async def scan(self):
         started = utc_now()
 
@@ -774,6 +894,7 @@ class KingsManager:
 
             await self._manage_open_trades()
             await self._notify_edge_reviews()
+            await self._notify_hourly_opportunity_review(summary)
 
             status = "PARTIAL" if summary["errors"] else "OK"
 

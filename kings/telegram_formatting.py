@@ -278,11 +278,18 @@ def lifecycle_message(event):
     rev = f" · Rev {event.get('revision')}" if event.get("revision") is not None else ""
     generation = f" · Gen {event.get('generation')}" if event.get("generation") is not None else ""
     price_line = f"Observed price: <b>{_number(price)}</b>" if price is not None else ""
+    manual_order_note = (
+        "If you placed a pending limit for this opportunity, cancel it manually; "
+        "KINGS cannot view or change exchange orders."
+        if event_type in {"INVALIDATED", "EXPIRED"}
+        else ""
+    )
     plain = (
         f"<b>KINGS · SIGNAL LIFECYCLE</b>\n\n"
         f"{title}\n<b>{symbol} | {side}</b> · {id_label} {record_id}{_safe(rev)}{_safe(generation)}\n"
         f"Status: <b>{_safe(event.get('lifecycle_status', event_type.replace('_', ' ')))}</b>\n"
-        f"{price_line}\n{_safe(event.get('notes') or detail)}\n\n"
+        f"{price_line}\n{_safe(event.get('notes') or detail)}\n"
+        f"{_safe(manual_order_note) if manual_order_note else ''}\n\n"
         "<i>Price observation only unless explicitly marked confirmed.</i>"
     )
     rich = (
@@ -290,10 +297,89 @@ def lifecycle_message(event):
         f"<h2>{title}</h2><p><b>{symbol} | {side}</b> · {id_label} {record_id}{_safe(rev)}{_safe(generation)}</p>"
         f"<p>Status: <b>{_safe(event.get('lifecycle_status', event_type.replace('_', ' ')))}</b></p>"
         +(f"<p>{price_line}</p>" if price_line else "")
-        +f"<p>{_safe(event.get('notes') or detail)}</p><footer>Price observation only unless explicitly marked confirmed.</footer>"
+        +f"<p>{_safe(event.get('notes') or detail)}</p>"
+        +(f"<p>{_safe(manual_order_note)}</p>" if manual_order_note else "")
+        +"<footer>Price observation only unless explicitly marked confirmed.</footer>"
         +dashboard_rich_buttons(compact=True)
     )
     return plain, rich
+
+
+def hourly_opportunity_review_message(review_at, scan_status, opportunities, *, part=None):
+    """Format the hourly market check without implying fills or exchange access."""
+    part_text = f" · Part {part[0]}/{part[1]}" if part and part[1] > 1 else ""
+    lines = [
+        "<b>KINGS · HOURLY OPPORTUNITY REVIEW</b>",
+        f"As of {_safe(review_at)} · Scan: <b>{_safe(scan_status)}</b>{_safe(part_text)}",
+    ]
+    rich_rows = [
+        "<h3>KINGS · HOURLY OPPORTUNITY REVIEW</h3>",
+        f"<p>As of {_safe(review_at)} · Scan: <b>{_safe(scan_status)}</b>{_safe(part_text)}</p>",
+    ]
+    if not opportunities and scan_status != "OK":
+        lines.extend([
+            "Fresh market data was unavailable; current signal validity and entry timing could not be checked.",
+            "Do not place or rely on a pending order using stale prices. Check KINGS health and review orders manually.",
+        ])
+        rich_rows.extend([
+            "<p>Fresh market data was unavailable; current signal validity and entry timing could not be checked.</p>",
+            "<p>Do not place or rely on a pending order using stale prices. Check KINGS health and review orders manually.</p>",
+        ])
+    elif not opportunities:
+        lines.extend([
+            "No active signal opportunities for the scanned symbols.",
+            "Check any manually placed limits linked to expired or invalidated signals.",
+        ])
+        rich_rows.extend([
+            "<p>No active signal opportunities for the scanned symbols.</p>",
+            "<p>Check any manually placed limits linked to expired or invalidated signals.</p>",
+        ])
+    else:
+        if scan_status != "OK":
+            partial_notice = "At least one symbol could not be refreshed; this review is incomplete."
+            lines.append(_safe(partial_notice))
+            rich_rows.append(f"<p>{_safe(partial_notice)}</p>")
+        for opportunity in opportunities:
+            symbol = _safe(opportunity.get("symbol", "UNKNOWN"))
+            side = _safe(opportunity.get("side", "UNKNOWN"))
+            signal_id = _safe(opportunity.get("id", "—"))
+            revision = _safe(opportunity.get("revision", 1))
+            generation = _safe(opportunity.get("generation", 1))
+            status = str(opportunity.get("lifecycle_status", "ACTIVE")).upper()
+            price = opportunity.get("price")
+            low = opportunity.get("entry_low")
+            high = opportunity.get("entry_high")
+            stop = opportunity.get("stop")
+            tp1 = opportunity.get("tp1")
+            state = opportunity.get("entry_state", "Entry state unavailable; review manually.")
+            price_state = opportunity.get("price_state", "")
+            title = (
+                f"<b>{symbol} {side}</b> · Signal #{signal_id} · "
+                f"Rev {revision} · Gen {generation} · {_safe(status)}"
+            )
+            detail = (
+                f"Current price {_number(price)} · entry {_number(low)}–{_number(high)}"
+                + (f" · {_safe(price_state)}" if price_state else "")
+            )
+            risk = f"Structural stop {_number(stop)} · TP1 {_number(tp1)}"
+            if status == "WATCHING":
+                instruction = (
+                    "Setup is not currently requalified by the latest strategy scan. "
+                    "Review any pending limit and consider cancelling until requalified."
+                )
+            else:
+                instruction = state
+            lines.extend(["", title, detail, risk, _safe(instruction)])
+            rich_rows.append(
+                f"<hr/><p>{title}</p><p>{detail}</p><p>{risk}</p><p>{_safe(instruction)}</p>"
+            )
+    note = (
+        "Market prices are observations, not fills. KINGS cannot see exchange orders; "
+        "confirm fills and cancel orders manually when the setup is invalid or expired."
+    )
+    lines.extend(["", f"<i>{_safe(note)}</i>"])
+    rich_rows.append(f"<footer>{_safe(note)}</footer>")
+    return "\n".join(lines), "".join(rich_rows) + dashboard_rich_buttons(compact=True)
 
 
 def trade_event_message(trade, event, *, activation=False):

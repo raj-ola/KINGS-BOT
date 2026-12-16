@@ -207,6 +207,9 @@ def test_scan_handles_stale_signal_without_notification(monkeypatch):
             self.observed_ids = set(observed_ids)
             return 0
 
+        def recent_signals(self, limit=50):
+            return []
+
         def record_run(self, status, summary, started):
             self.recorded = (status, summary, started)
 
@@ -224,6 +227,7 @@ def test_scan_handles_stale_signal_without_notification(monkeypatch):
         notifications.append(args)
         return True
 
+    monkeypatch.setattr(manager_module, "notify", fake_notify)
     async def fake_lifecycle(symbol, price, summary):
         lifecycle_calls.append((symbol, price))
 
@@ -267,7 +271,8 @@ def test_scan_handles_stale_signal_without_notification(monkeypatch):
     assert result["unchanged_signals"] == 0
 
     assert manager.store.observed_ids == {77}
-    assert notifications == []
+    assert len(notifications) == 1
+    assert "HOURLY OPPORTUNITY REVIEW" in notifications[0][0]
     assert lifecycle_calls == [("NEARUSDT", 2.50)]
 
     assert manager.store.recorded is not None
