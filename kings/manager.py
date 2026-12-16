@@ -11,7 +11,7 @@ from .models import SYMBOLS, utc_now
 from .market_data import BinanceFuturesClient
 from .strategy import analyze, analyze_swing, ema
 from .storage import Store
-from .notifications import notify
+from .notifications import delete_message, notify
 from .telegram_formatting import (
     dashboard_keyboard,
     hourly_opportunity_review_message,
@@ -51,17 +51,26 @@ def fmt_candidate(
     )[0]
 
 
-async def _notify_once(store, dedupe_key, message, *, rich_html=None, reply_markup=None, parse_mode="HTML"):
+async def _notify_once(
+    store, dedupe_key, message, *, rich_html=None, reply_markup=None,
+    parse_mode="HTML", retention_category=None, retention_group=None,
+):
     claim = getattr(store, "claim_notification", None)
     if callable(claim) and not claim(dedupe_key):
         return True
     try:
-        sent = await notify(
-            message,
-            reply_markup=reply_markup,
-            rich_html=rich_html,
-            parse_mode=parse_mode,
-        )
+        kwargs = {
+            "reply_markup": reply_markup,
+            "rich_html": rich_html,
+            "parse_mode": parse_mode,
+        }
+        if retention_category is not None:
+            kwargs.update(
+                retention_store=store,
+                retention_category=retention_category,
+                retention_group=retention_group,
+            )
+        sent = await notify(message, **kwargs)
     except TypeError:
         # Keep compatibility with tests and integrations wrapping notify(message).
         sent = await notify(message)
@@ -304,6 +313,13 @@ class KingsManager:
                 plain,
                 rich_html=rich_html,
                 reply_markup=dashboard_keyboard(compact=True),
+                retention_category=(
+                    {
+                        "ENTRY_APPROACHING": "ENTRY_APPROACHING",
+                        "ENTRY_ZONE_TOUCH": "ENTRY_ZONE_TOUCHED",
+                    }.get(notice["event_type"])
+                    if notice["owner_type"] == "SIGNAL" else None
+                ),
             ):
                 state["notification_failures"] = int(state.get("notification_failures", 0)) + 1
                 log.warning("Live price-touch notification could not be delivered.")
@@ -491,6 +507,10 @@ class KingsManager:
                 plain,
                 rich_html=rich_html,
                 reply_markup=dashboard_keyboard(compact=True),
+                retention_category=(
+                    "OPPORTUNITY_EXPIRED"
+                    if event.get("event_type") == "EXPIRED" else None
+                ),
             )
             if not sent:
                 summary["notification_failures"] += 1
@@ -603,6 +623,8 @@ class KingsManager:
                     message,
                     rich_html=rich_html,
                     reply_markup=dashboard_keyboard(compact=True),
+                    retention_category="HOURLY_OPPORTUNITY_REVIEW",
+                    retention_group=hour_key,
                 )
             except Exception:
                 log.exception("Hourly signal review could not be delivered.")
@@ -612,6 +634,18 @@ class KingsManager:
                 summary["notification_failures"] = int(summary.get("notification_failures", 0)) + 1
         summary["hourly_opportunity_review"] = "DELIVERED" if all_sent else "FAILED"
         return all_sent
+
+    async def cleanup_expired_telegram_messages(self):
+        """Delete only previously tracked transient review/lifecycle messages."""
+        getter = getattr(self.store, "due_telegram_message_deletions", None)
+        complete = getattr(self.store, "complete_telegram_message_deletion", None)
+        if not callable(getter) or not callable(complete):
+            return 0
+        due = getter(limit=50)
+        for message in due:
+            deleted = await delete_message(message["chat_id"], message["message_id"])
+            complete(message["chat_id"], message["message_id"], deleted)
+        return len(due)
 
     async def scan(self):
         started = utc_now()

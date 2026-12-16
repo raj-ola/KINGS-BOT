@@ -30,6 +30,7 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 manager = KingsManager()
 scheduler_task = None
 telegram_task = None
+telegram_retention_task = None
 
 
 async def scheduler():
@@ -42,16 +43,30 @@ async def scheduler():
         await asyncio.sleep(settings.scan_interval_seconds)
 
 
+async def telegram_retention_scheduler():
+    while True:
+        try:
+            await manager.cleanup_expired_telegram_messages()
+        except Exception:
+            logging.exception("KINGS Telegram message retention sweep failed")
+        await asyncio.sleep(15)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global scheduler_task
     global telegram_task
+    global telegram_retention_task
 
     await manager.start()
     scheduler_task = asyncio.create_task(scheduler())
     if settings.telegram_bot_token and settings.telegram_updates_mode == "polling":
         telegram_task = asyncio.create_task(
             TelegramUpdatePoller(manager.store).run()
+        )
+    if settings.telegram_bot_token and settings.telegram_chat_id:
+        telegram_retention_task = asyncio.create_task(
+            telegram_retention_scheduler()
         )
 
     try:
@@ -75,6 +90,15 @@ async def lifespan(app: FastAPI):
                 pass
             finally:
                 telegram_task = None
+
+        if telegram_retention_task is not None:
+            telegram_retention_task.cancel()
+            try:
+                await telegram_retention_task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                telegram_retention_task = None
 
         await manager.close()
 

@@ -295,6 +295,22 @@ class Store:
               sent_at TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS telegram_message_retention(
+              chat_id TEXT NOT NULL,
+              message_id INTEGER NOT NULL,
+              category TEXT NOT NULL,
+              retention_group TEXT,
+              sent_at TEXT NOT NULL,
+              delete_at TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'PENDING',
+              attempts INTEGER NOT NULL DEFAULT 0,
+              last_attempt_at TEXT,
+              PRIMARY KEY(chat_id, message_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_telegram_retention_due
+              ON telegram_message_retention(status, delete_at, last_attempt_at);
+
             CREATE TABLE IF NOT EXISTS telegram_updates(
               update_id INTEGER PRIMARY KEY,
               processed_at TEXT NOT NULL
@@ -1563,6 +1579,96 @@ class Store:
                 "UPDATE notification_deliveries SET status=?, sent_at=? "
                 "WHERE dedupe_key=?",
                 ("SENT" if delivered else "FAILED", utc_now() if delivered else None, dedupe_key),
+            )
+            self.db.commit()
+
+    def record_telegram_message_for_retention(
+        self, chat_id, message_id, category, *, retention_group=None,
+        sent_at=None, ttl_seconds=24 * 60 * 60,
+        previous_review_delete_after_seconds=5 * 60,
+    ):
+        """Track one bot message for bounded Telegram deletion, never trade data."""
+        allowed = {
+            "HOURLY_OPPORTUNITY_REVIEW", "OPPORTUNITY_EXPIRED",
+            "ENTRY_ZONE_TOUCHED", "ENTRY_APPROACHING",
+        }
+        if category not in allowed:
+            raise ValueError("Unsupported Telegram retention category.")
+        if not str(chat_id) or isinstance(message_id, bool) or int(message_id) <= 0:
+            raise ValueError("Valid Telegram chat and message identifiers are required.")
+        sent = _parse_datetime(sent_at) if sent_at else datetime.now(timezone.utc)
+        if sent is None:
+            raise ValueError("Telegram message sent time is invalid.")
+        sent = sent.astimezone(timezone.utc)
+        now = datetime.now(timezone.utc)
+        delete_at = sent + timedelta(seconds=int(ttl_seconds))
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                if category == "HOURLY_OPPORTUNITY_REVIEW":
+                    superseded_delete_at = now + timedelta(
+                        seconds=int(previous_review_delete_after_seconds)
+                    )
+                    self.db.execute(
+                        "UPDATE telegram_message_retention SET delete_at=? "
+                        "WHERE chat_id=? AND category='HOURLY_OPPORTUNITY_REVIEW' "
+                        "AND status='PENDING' AND COALESCE(retention_group,'')<>? "
+                        "AND delete_at>?",
+                        (superseded_delete_at.isoformat(), str(chat_id),
+                         str(retention_group or ""), superseded_delete_at.isoformat()),
+                    )
+                self.db.execute(
+                    "INSERT OR IGNORE INTO telegram_message_retention "
+                    "(chat_id,message_id,category,retention_group,sent_at,delete_at,status) "
+                    "VALUES(?,?,?,?,?,?,'PENDING')",
+                    (str(chat_id), int(message_id), category,
+                     str(retention_group) if retention_group is not None else None,
+                     sent.isoformat(), delete_at.isoformat()),
+                )
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+
+    def due_telegram_message_deletions(self, *, now=None, limit=50):
+        now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        retry_before = now - timedelta(seconds=30)
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT chat_id,message_id,sent_at,category,attempts "
+                "FROM telegram_message_retention WHERE status='PENDING' "
+                "AND delete_at<=? AND (last_attempt_at IS NULL OR last_attempt_at<=?) "
+                "ORDER BY delete_at LIMIT ?",
+                (now.isoformat(), retry_before.isoformat(), max(1, min(int(limit), 200))),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def complete_telegram_message_deletion(
+        self, chat_id, message_id, deleted, *, attempted_at=None,
+    ):
+        attempted_at = (attempted_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        with self.lock:
+            if deleted:
+                self.db.execute(
+                    "DELETE FROM telegram_message_retention WHERE chat_id=? AND message_id=?",
+                    (str(chat_id), int(message_id)),
+                )
+            else:
+                row = self.db.execute(
+                    "SELECT sent_at FROM telegram_message_retention WHERE chat_id=? AND message_id=?",
+                    (str(chat_id), int(message_id)),
+                ).fetchone()
+                sent = _parse_datetime(row["sent_at"]) if row else None
+                status = "FAILED" if sent and (attempted_at - sent).total_seconds() >= 47 * 3600 else "PENDING"
+                self.db.execute(
+                    "UPDATE telegram_message_retention SET attempts=attempts+1, "
+                    "last_attempt_at=?,status=? WHERE chat_id=? AND message_id=?",
+                    (attempted_at.isoformat(), status, str(chat_id), int(message_id)),
+                )
+            self.db.execute(
+                "DELETE FROM telegram_message_retention WHERE status='FAILED' "
+                "AND sent_at<?",
+                ((attempted_at - timedelta(days=7)).isoformat(),),
             )
             self.db.commit()
 

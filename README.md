@@ -234,3 +234,14 @@ SQLite work.
 Trade outcomes are recorded only through explicit confirmed trade events in the authenticated admin API. Observed market-price touches remain informational and are never treated as fills. Use `TP1_PARTIAL_CONFIRMED`, `TP2_PARTIAL_CONFIRMED`, or `TP3_PARTIAL_CONFIRMED` with both `price` and `quantity` for partial exits; use `BREAKEVEN_STOP_CONFIRMED`, `STRUCTURAL_SL_CONFIRMED`, or a confirmed TP event for closure attribution. `GET /admin/performance` returns SQLite-derived outcomes and pair/side/engine breakdowns.
 
 Actionable Telegram signals include inline dashboard buttons. Callback navigation defaults to outbound long polling (`TELEGRAM_UPDATES_MODE=polling`), so it works without a public webhook URL. Set `TELEGRAM_UPDATES_MODE=webhook` only when a public HTTPS `/telegram/webhook` endpoint is registered with Telegram using `TELEGRAM_WEBHOOK_SECRET`. Callbacks are restricted to the configured `TELEGRAM_CHAT_ID`; neither mode places exchange orders.
+
+Transient Telegram messages (hourly opportunity reviews, expired opportunities,
+observed entry touches and entry-approaching notices) are scheduled for deletion
+24 hours after delivery. When a new hourly review is successfully sent, earlier
+tracked reviews in that chat are scheduled for deletion five minutes later.
+Actionable signals, confirmed-trade messages and dashboard interactions are not
+included. KINGS retains structured signal lifecycle and confirmed-trade records
+in SQLite for audit and strategy analysis; the scheduled deletion removes only
+the Telegram chat copy and its short-lived deletion metadata. The automatic
+policy applies to messages sent after this feature is deployed. Telegram permits
+bots to delete their own outgoing messages within 48 hours.
