@@ -179,6 +179,122 @@ def test_blockmetric_summary_rejects_stale_and_unknown_symbol():
             "updatedAt": "2020-01-01T00:00:00Z"}}, symbol="NEARUSDT")
 
 
+def test_blockmetric_summary_accepts_oldest_event_when_full_window_coverage_is_current():
+    from datetime import datetime, timedelta, timezone
+    from kings.integrations.providers import normalize_blockmetric_summary
+
+    now = datetime.now(timezone.utc)
+    payload = {
+        "data": {
+            "hours": 24,
+            "count": 65,
+            "longUsd": 120000,
+            "shortUsd": 80000,
+            "updatedAt": (now - timedelta(minutes=82)).isoformat(),
+            "coveredSince": (now - timedelta(days=30)).isoformat(),
+            "offlineMinutes": None,
+            "series": [{
+                "t": now.replace(minute=0, second=0, microsecond=0).isoformat(),
+                "longUsd": 0,
+                "shortUsd": 0,
+            }],
+        },
+        "meta": {},
+    }
+
+    result = normalize_blockmetric_summary(payload, symbol="AAVEUSDT")
+
+    assert result["freshness_basis"] == "CURRENT_24H_COVERAGE"
+    assert result["event_age_seconds"] > 900
+    assert result["coverage_age_seconds"] <= 3600
+    assert result["long_liquidation_usd"] == 120000
+
+
+def test_blockmetric_summary_rejects_stale_event_without_current_coverage():
+    from datetime import datetime, timedelta, timezone
+    from kings.integrations.providers import normalize_blockmetric_summary
+
+    now = datetime.now(timezone.utc)
+    payload = {
+        "data": {
+            "hours": 24,
+            "count": 65,
+            "longUsd": 120000,
+            "shortUsd": 80000,
+            "updatedAt": (now - timedelta(minutes=82)).isoformat(),
+            "coveredSince": (now - timedelta(days=30)).isoformat(),
+            "offlineMinutes": 12,
+            "series": [{
+                "t": now.replace(minute=0, second=0, microsecond=0).isoformat(),
+                "longUsd": 0,
+                "shortUsd": 0,
+            }],
+        },
+        "meta": {},
+    }
+
+    with pytest.raises(ValueError, match="stale or lacks current window coverage"):
+        normalize_blockmetric_summary(payload, symbol="AAVEUSDT")
+
+
+def test_blockmetric_summary_rejects_malformed_offline_minutes():
+    from datetime import datetime, timedelta, timezone
+    from kings.integrations.providers import normalize_blockmetric_summary
+
+    now = datetime.now(timezone.utc)
+    payload = {
+        "data": {
+            "hours": 24,
+            "count": 65,
+            "longUsd": 120000,
+            "shortUsd": 80000,
+            "updatedAt": (now - timedelta(minutes=82)).isoformat(),
+            "coveredSince": (now - timedelta(days=30)).isoformat(),
+            "offlineMinutes": 0.5,
+            "series": [{
+                "t": now.replace(minute=0, second=0, microsecond=0).isoformat(),
+                "longUsd": 0,
+                "shortUsd": 0,
+            }],
+        },
+        "meta": {},
+    }
+
+    with pytest.raises(ValueError, match="stale or lacks current window coverage"):
+        normalize_blockmetric_summary(payload, symbol="AAVEUSDT")
+
+
+def test_blockmetric_summary_accepts_empty_window_with_current_coverage():
+    from datetime import datetime, timedelta, timezone
+    from kings.integrations.providers import normalize_blockmetric_summary
+
+    now = datetime.now(timezone.utc)
+    payload = {
+        "data": {
+            "hours": 24,
+            "count": 0,
+            "longUsd": 0,
+            "shortUsd": 0,
+            "updatedAt": None,
+            "coveredSince": (now - timedelta(days=30)).isoformat(),
+            "offlineMinutes": None,
+            "series": [{
+                "t": now.replace(minute=0, second=0, microsecond=0).isoformat(),
+                "longUsd": 0,
+                "shortUsd": 0,
+            }],
+        },
+        "meta": {},
+    }
+
+    result = normalize_blockmetric_summary(payload, symbol="AAVEUSDT")
+
+    assert result["updated_at"] is None
+    assert result["event_age_seconds"] is None
+    assert result["freshness_basis"] == "CURRENT_24H_COVERAGE"
+    assert result["long_liquidation_usd"] == 0
+
+
 
 
 

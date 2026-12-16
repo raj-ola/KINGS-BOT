@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -133,7 +134,13 @@ def normalize_liquidation_payload(payload: dict[str, Any], *, provider: str, sym
 
 def normalize_blockmetric_summary(payload: dict[str, Any], *, symbol: str,
                                   max_age_seconds: int = 900) -> dict[str, Any]:
-    """Map documented coin-filtered summary fields; reject missing/stale data."""
+    """Map a coin summary, using event time or verified hourly data coverage.
+
+    Blockmetric's ``updatedAt`` is the newest liquidation event in the window,
+    not necessarily the response time. If no new liquidation occurred recently,
+    accept an older event timestamp only when the complete 24-hour window and
+    the latest hourly coverage are current.
+    """
     if symbol not in SYMBOLS:
         raise ValueError("Symbol not permitted by KINGS.")
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
@@ -141,18 +148,84 @@ def normalize_blockmetric_summary(payload: dict[str, Any], *, symbol: str,
     data = payload["data"]
     meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
     updated = data.get("updatedAt") or meta.get("updatedAt")
-    if not isinstance(updated, str):
-        raise ValueError("Blockmetric summary has no update timestamp.")
-    from datetime import datetime, timezone
-    try:
-        stamp = datetime.fromisoformat(updated.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise ValueError("Blockmetric timestamp is invalid.") from exc
-    if stamp.tzinfo is None:
-        raise ValueError("Blockmetric timestamp must include timezone.")
-    age = (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds()
-    if age < -30 or age > max_age_seconds:
-        raise ValueError("Blockmetric summary is stale or future-dated.")
+    now = datetime.now(timezone.utc)
+    stamp = None
+    if updated is not None:
+        if not isinstance(updated, str):
+            raise ValueError("Blockmetric timestamp is invalid.")
+        try:
+            stamp = datetime.fromisoformat(updated.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("Blockmetric timestamp is invalid.") from exc
+        if stamp.tzinfo is None:
+            raise ValueError("Blockmetric timestamp must include timezone.")
+        stamp = stamp.astimezone(timezone.utc)
+    event_age = (now - stamp).total_seconds() if stamp is not None else None
+    if event_age is not None and event_age < -30:
+        raise ValueError("Blockmetric summary is future-dated.")
+
+    coverage_age = None
+    raw_hours = data.get("hours")
+    if raw_hours == 24:
+        offline = data.get("offlineMinutes")
+        offline_minutes = (
+            0 if offline is None else
+            offline if isinstance(offline, int) and not isinstance(offline, bool) else -1
+        )
+        covered_since_raw = data.get("coveredSince")
+        series = data.get("series")
+        if offline_minutes == 0 and isinstance(covered_since_raw, str) and isinstance(series, list):
+            try:
+                covered_since = datetime.fromisoformat(
+                    covered_since_raw.replace("Z", "+00:00")
+                )
+                if covered_since.tzinfo is None:
+                    raise ValueError
+                full_window_covered = covered_since.astimezone(timezone.utc) <= now - timedelta(hours=24)
+            except ValueError:
+                full_window_covered = False
+            latest_covered_hour = None
+            for bucket in series:
+                if not isinstance(bucket, dict):
+                    continue
+                long_value, short_value = bucket.get("longUsd"), bucket.get("shortUsd")
+                if not all(
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(float(value))
+                    and float(value) >= 0
+                    for value in (long_value, short_value)
+                ):
+                    continue
+                raw_time = bucket.get("t")
+                if not isinstance(raw_time, str):
+                    continue
+                try:
+                    bucket_time = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if bucket_time.tzinfo is None:
+                    continue
+                bucket_time = bucket_time.astimezone(timezone.utc)
+                if latest_covered_hour is None or bucket_time > latest_covered_hour:
+                    latest_covered_hour = bucket_time
+            if full_window_covered and latest_covered_hour is not None:
+                candidate_age = (now - latest_covered_hour).total_seconds()
+                if -30 <= candidate_age <= max_age_seconds + 3600:
+                    coverage_age = max(0.0, candidate_age)
+
+    event_is_fresh = event_age is not None and event_age <= max_age_seconds
+    if not event_is_fresh and coverage_age is None:
+        raise ValueError("Blockmetric summary is stale or lacks current window coverage.")
+
+    # A nonzero event count with an event older than the reported window means
+    # the provider response is internally inconsistent, even if its series is current.
+    count = data.get("count")
+    if stamp is None and isinstance(count, (int, float)) and count > 0:
+        raise ValueError("Blockmetric summary has events but no update timestamp.")
+    if (event_age is not None and event_age > 24 * 3600
+            and isinstance(count, (int, float)) and count > 0):
+        raise ValueError("Blockmetric event timestamp is outside the summary window.")
     long_usd, short_usd = data.get("longUsd"), data.get("shortUsd")
     for value in (long_usd, short_usd):
         if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -161,7 +234,11 @@ def normalize_blockmetric_summary(payload: dict[str, Any], *, symbol: str,
     return {
         "symbol": symbol, "long_liquidation_usd": float(long_usd),
         "short_liquidation_usd": float(short_usd), "updated_at": updated,
-        "age_seconds": round(age, 1), "source": "Blockmetric",
+        "age_seconds": round(event_age if event_is_fresh else coverage_age, 1),
+        "event_age_seconds": round(event_age, 1) if event_age is not None else None,
+        "coverage_age_seconds": round(coverage_age, 1) if coverage_age is not None else None,
+        "freshness_basis": "RECENT_EVENT" if event_is_fresh else "CURRENT_24H_COVERAGE",
+        "source": "Blockmetric",
         "attribution": (meta.get("attribution") or {}).get("text") if isinstance(meta.get("attribution"), dict) else None,
         "commercial": (meta.get("license") or {}).get("commercial") if isinstance(meta.get("license"), dict) else meta.get("commercial"),
     }
