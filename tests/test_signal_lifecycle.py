@@ -1,6 +1,7 @@
 
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -362,6 +363,15 @@ def test_terminal_signal_reopens_only_on_new_candle_generation(tmp_path):
             current_price=2.42,
         )
 
+        # A new generation starts a new 12-hour lifecycle window even though
+        # the canonical signal row preserves its original creation timestamp.
+        stale_first_seen = (datetime.now(timezone.utc) - timedelta(hours=13)).isoformat()
+        store.db.execute(
+            "UPDATE signals SET first_seen_at=? WHERE id=?",
+            (stale_first_seen, first["signal_id"]),
+        )
+        store.db.commit()
+
         same_candle = store.add_signal(
             demand_signal(source_close=100)
         )
@@ -380,6 +390,17 @@ def test_terminal_signal_reopens_only_on_new_candle_generation(tmp_path):
         assert reopened["generation"] == 2
         assert reopened["revision"] == 1
         assert reopened["lifecycle_status"] == "ACTIVE"
+        row = store.db.execute(
+            "SELECT first_seen_at,created_at FROM signals WHERE id=?",
+            (first["signal_id"],),
+        ).fetchone()
+        assert row["first_seen_at"] != stale_first_seen
+        assert row["created_at"] == "2026-12-12T08:00:00+00:00"
+        after_reopen = store.update_signal_lifecycle(
+            "NEARUSDT", current_price=2.5, max_age_hours=12,
+        )
+        assert after_reopen["expired"] == 0
+        assert store.recent_signals()[0]["lifecycle_status"] == "ACTIVE"
 
         history = store.signal_history(first["signal_id"])
 

@@ -98,6 +98,40 @@ def test_funding_context_fails_neutral_on_missing_or_invalid_data():
     assert _funding_context_score("LONG", {"data": data}, 0.0005, expected_symbol="NEARUSDT")["status"] == "STALE_SOURCE_DATA"
 
 
+def test_bingx_funding_rate_remains_valid_through_its_scheduled_interval():
+    import time
+    now_ms = int(time.time() * 1000)
+    data = {
+        "symbol": "NEAR-USDT",
+        "updateTime": now_ms - 60 * 60 * 1000,
+        "nextFundingTime": now_ms + 60 * 60 * 1000,
+        "fundingIntervalHours": 8,
+        "lastFundingRate": "0.001",
+    }
+    result = _funding_context_score(
+        "SHORT", {"data": data}, 0.0005, expected_symbol="NEARUSDT",
+    )
+    assert result["status"] == "POSITIVE_FUNDING_CROWDING"
+    assert result["score_adjustment"] == 3
+
+
+def test_bingx_funding_rate_is_stale_after_scheduled_settlement_window():
+    import time
+    now_ms = int(time.time() * 1000)
+    data = {
+        "symbol": "NEAR-USDT",
+        "updateTime": now_ms - 10 * 60 * 60 * 1000,
+        "nextFundingTime": now_ms - 60 * 60 * 1000,
+        "fundingIntervalHours": 8,
+        "lastFundingRate": "0.001",
+    }
+    result = _funding_context_score(
+        "SHORT", {"data": data}, 0.0005, expected_symbol="NEARUSDT",
+    )
+    assert result["status"] == "STALE_SOURCE_DATA"
+    assert result["score_adjustment"] == 0
+
+
 def test_funding_context_rejects_symbol_mismatch_and_missing_timestamp():
     data = {"symbol": "BTC-USDT", "updateTime": 1900000000000, "lastFundingRate": "0.001"}
     assert _funding_context_score("SHORT", {"data": data}, 0.0005, expected_symbol="NEARUSDT")["status"] == "SYMBOL_MISMATCH"
@@ -120,7 +154,7 @@ async def test_manager_external_context_keeps_provider_errors_isolated():
     manager.bingx = BrokenBingX()
     result = await manager._external_market_context("NEARUSDT", {"data": []})
     assert result["sources"]["bingx"]["status"] == "UNAVAILABLE"
-    assert "blockmetric" not in result["sources"]
+    assert result["sources"]["blockmetric"]["status"] == "DISABLED"
     assert result["scoring_effect"] == "CORROBORATION_ONLY_NOT_A_SIGNAL_TRIGGER"
 
 

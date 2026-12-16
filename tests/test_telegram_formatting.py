@@ -40,6 +40,23 @@ def test_long_signal_has_structured_sections_and_database_footer():
     assert "<tg-button-row>" in rich
 
 
+def test_consensus_line_explains_provider_availability_and_neutrality():
+    item = candidate("SHORT")
+    item.cross_provider_consensus = {
+        "status": "NO_DIRECTIONAL_CONSENSUS",
+        "strength": "NONE",
+        "independent_domains_available": 0,
+        "domain_statuses": {
+            "funding": "FUNDING_NEUTRAL",
+            "liquidation": "DISABLED",
+        },
+    }
+    fallback, _ = signal_message(item)
+    assert "0/2 domains" in fallback
+    assert "BingX funding FUNDING_NEUTRAL" in fallback
+    assert "Blockmetric liquidation DISABLED" in fallback
+
+
 def test_short_update_uses_red_indicator_and_escapes_untrusted_text():
     item = candidate("SHORT")
     item.rationale = "Pivot <rejected> & failed"

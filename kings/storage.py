@@ -1180,11 +1180,15 @@ class Store:
                         "returned on a subsequent scan."
                     )
 
-                # Keep the original opportunity creation time.
+                # Keep the original opportunity creation time for lineage,
+                # but give a newly reopened generation its own age window.
                 payload["created_at"] = (
                     old_payload.get("created_at")
                     or existing["created_at"]
                     or payload.get("created_at")
+                )
+                first_seen_at = now if action == "REOPENED" else (
+                    existing["first_seen_at"] or existing["created_at"] or now
                 )
 
                 self.db.execute("""
@@ -1194,6 +1198,7 @@ class Store:
                         lifecycle_status=?,
                         revision=?,
                         generation=?,
+                        first_seen_at=?,
                         last_seen_at=?,
                         last_source_candle_close=?,
                         updated_at=?
@@ -1207,6 +1212,7 @@ class Store:
                     lifecycle,
                     revision,
                     generation,
+                    first_seen_at,
                     now,
                     (
                         source_close
