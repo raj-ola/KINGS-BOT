@@ -85,7 +85,30 @@ def _funding_context_score(side, premium_payload, threshold, *, expected_symbol=
     except (TypeError, ValueError):
         return {"score_adjustment": 0, "status": "MISSING_SOURCE_TIMESTAMP"}
     age_seconds = (time.time() * 1000 - update_time) / 1000
-    if age_seconds < -30 or age_seconds > max_age_seconds:
+    if age_seconds < -30:
+        return {"score_adjustment": 0, "status": "STALE_SOURCE_DATA", "age_seconds": round(age_seconds, 1)}
+    freshness_window = max_age_seconds
+    next_funding = data.get("nextFundingTime")
+    interval = data.get("fundingIntervalHours")
+    try:
+        interval_hours = float(interval)
+        next_funding_ms = int(next_funding)
+    except (TypeError, ValueError, OverflowError):
+        interval_hours = 0
+        next_funding_ms = 0
+    now_ms = time.time() * 1000
+    if (
+        interval_hours in {1, 2, 4, 8}
+        and next_funding_ms >= now_ms - max_age_seconds * 1000
+    ):
+        # BingX publishes the most recently calculated funding rate. Its
+        # updateTime may remain unchanged during the funding interval; accept
+        # that rate only through the documented next settlement boundary.
+        freshness_window = max(
+            freshness_window,
+            interval_hours * 3600 + max_age_seconds,
+        )
+    if age_seconds > freshness_window:
         return {"score_adjustment": 0, "status": "STALE_SOURCE_DATA", "age_seconds": round(age_seconds, 1)}
     raw = data.get("lastFundingRate", data.get("fundingRate"))
     try:
@@ -576,17 +599,27 @@ class KingsManager:
                     for candidate in candidates:
                         candidate_data = candidate.to_dict()
                         side = getattr(candidate, "side", candidate_data.get("side"))
-                        funding = _funding_context_score(
-                            side, {"data": bingx_premium},
-                            settings.funding_extreme_threshold,
-                            expected_symbol=symbol,
-                            max_age_seconds=settings.external_intelligence_max_age_seconds,
+                        funding = (
+                            _funding_context_score(
+                                side, {"data": bingx_premium},
+                                settings.funding_extreme_threshold,
+                                expected_symbol=symbol,
+                                max_age_seconds=settings.external_intelligence_max_age_seconds,
+                            )
+                            if getattr(self, "bingx", None) is not None
+                            else {"score_adjustment": 0, "status": "DISABLED"}
                         )
                         blockmetric_data = external.get("sources", {}).get("blockmetric", {}).get("data")
-                        liquidation = _liquidation_context_score(side, blockmetric_data)
+                        blockmetric_status = external.get("sources", {}).get("blockmetric", {}).get("status", "UNAVAILABLE")
+                        liquidation = (
+                            _liquidation_context_score(side, blockmetric_data)
+                            if blockmetric_data is not None
+                            else {"score_adjustment": 0, "status": blockmetric_status}
+                        )
                         consensus = evaluate_cross_provider_consensus(
                             side, funding=funding, liquidation=liquidation,
                         )
+                        candidate.cross_provider_consensus = consensus
                         combined_adjustment = consensus["ranking_adjustment"]
                         # Attach this candidate's own evidence before GM
                         # arbitration. A side-keyed dictionary would overwrite
@@ -813,7 +846,19 @@ class KingsManager:
         """Collect optional read-only context; never suppress the core Binance scan."""
         result = {
             "symbol": symbol,
-            "sources": {},
+            "sources": {
+                "bingx": {"status": "DISABLED"}
+                if getattr(self, "bingx", None) is None
+                else {"status": "PENDING"},
+                "blockmetric": (
+                    {"status": "MISSING_API_KEY"}
+                    if settings.blockmetric_enabled
+                    and not (settings.blockmetric_api_key or settings.blockmetric_allow_keyless)
+                    else {"status": "DISABLED"}
+                    if getattr(self, "blockmetric", None) is None
+                    else {"status": "PENDING"}
+                ),
+            },
             "scoring_effect": "CORROBORATION_ONLY_NOT_A_SIGNAL_TRIGGER",
         }
         bingx = getattr(self, "bingx", None)

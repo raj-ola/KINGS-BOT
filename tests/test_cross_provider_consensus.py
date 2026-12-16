@@ -62,10 +62,17 @@ def test_stale_provider_is_excluded_not_a_veto():
 
 
 def test_no_evidence_keeps_technical_candidate_neutral():
-    result = evaluate_cross_provider_consensus("SHORT")
+    result = evaluate_cross_provider_consensus(
+        "SHORT",
+        funding={"score_adjustment": 0, "status": "DISABLED"},
+        liquidation={"score_adjustment": 0, "status": "MISSING_API_KEY"},
+    )
     assert result["status"] == "NO_DIRECTIONAL_CONSENSUS"
     assert result["ranking_adjustment"] == 0
     assert result["strength"] == "NONE"
+    assert result["domain_statuses"] == {
+        "funding": "DISABLED", "liquidation": "MISSING_API_KEY",
+    }
 
 
 def test_invalid_side_is_rejected():

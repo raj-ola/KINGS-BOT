@@ -110,6 +110,11 @@ def evaluate_cross_provider_consensus(
         "agreement_ratio": agreement,
         "ranking_adjustment": ranking_adjustment,
         "votes": votes,
+        "domain_statuses": {
+            domain: str(result.get("status", "UNAVAILABLE"))
+            if isinstance(result, dict) else "UNAVAILABLE"
+            for domain, result in inputs.items()
+        },
         "excluded_or_non_directional_domains": unavailable,
         "policy": "ADVISORY_ONLY_NO_TECHNICAL_VETO",
     }

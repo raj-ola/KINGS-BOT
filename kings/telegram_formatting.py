@@ -157,10 +157,19 @@ def signal_message(candidate, *, liquidity=None, stats=None, event_label="NEW SI
         consensus = {}
     consensus_line = "Provider consensus: unavailable"
     if consensus:
+        domains = consensus.get("domain_statuses") or {}
+        evidence = []
+        if domains.get("funding"):
+            evidence.append(f"BingX funding {domains['funding']}")
+        if domains.get("liquidation"):
+            evidence.append(f"Blockmetric liquidation {domains['liquidation']}")
+        evidence_text = f" ({'; '.join(evidence)})" if evidence else ""
         consensus_line = (
             "Provider consensus: "
             f"{consensus.get('status', 'UNAVAILABLE')} · "
             f"{consensus.get('strength', 'NONE')}"
+            f" · {consensus.get('independent_domains_available', 0)}/2 domains"
+            f"{evidence_text}"
         )
     liquidity = liquidity if isinstance(liquidity, dict) else {}
     liquidity_parts = [f"Liquidity: {liquidity.get('status', 'UNAVAILABLE')}"]
