@@ -157,6 +157,32 @@ def test_monthly_report_filters_confirmed_outcomes_and_separates_opportunities(t
         store.close()
 
 
+def test_monthly_report_breakdowns_exclude_prior_month_trades(tmp_path):
+    store = Store(tmp_path / "monthly-edge-breakdown-scope.sqlite3")
+    try:
+        january = _add_closed_trade(store, "WIN", 0)
+        february = _add_closed_trade(store, "LOSS", 1)
+        store.db.execute(
+            "UPDATE trades SET closed_at=? WHERE id=?",
+            ("2026-01-31T12:00:00+00:00", january),
+        )
+        store.db.execute(
+            "UPDATE trades SET closed_at=? WHERE id=?",
+            ("2026-02-01T12:00:00+00:00", february),
+        )
+        store.db.commit()
+
+        report = store.edge_report(month="2026-02")
+
+        assert report["closed_confirmed_trades"] == 1
+        assert report["overall"]["losses"] == 1
+        assert report["overall"]["wins"] == 0
+        assert report["breakdowns"]["symbol"][0]["sample_size"] == 1
+        assert report["breakdowns"]["symbol"][0]["losses"] == 1
+    finally:
+        store.close()
+
+
 def test_monthly_report_rejects_invalid_calendar_month(tmp_path):
     store = Store(tmp_path / "monthly-edge-invalid.sqlite3")
     try:

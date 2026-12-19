@@ -927,7 +927,21 @@ class KingsManager:
                     )
 
             await self._manage_open_trades()
-            await self._notify_edge_reviews()
+            # Edge analytics is advisory and must not change scan status or
+            # block the next signal cycle when Telegram or report generation
+            # has a transient failure.
+            try:
+                await asyncio.wait_for(self._notify_edge_reviews(), timeout=5)
+                summary["edge_review"] = "DELIVERED"
+            except asyncio.TimeoutError:
+                summary["edge_review"] = "TIMEOUT"
+                log.warning("Edge review notification timed out; signal scan remains independent.")
+            except Exception as exc:
+                summary["edge_review"] = "FAILED"
+                log.warning(
+                    "Edge review failed (%s); signal scan remains independent.",
+                    type(exc).__name__,
+                )
             await self._notify_hourly_opportunity_review(summary)
 
             status = "PARTIAL" if summary["errors"] else "OK"
