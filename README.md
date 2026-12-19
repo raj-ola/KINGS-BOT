@@ -30,13 +30,16 @@ KINGS is packaged as a Docker service. For the Oracle VM deployment, use a persi
 3. Configure the environment variables below. Keep `KINGS_MODE=observe`; the application has no exchange order-execution implementation in any mode.
 4. Build the image: `docker build -t kings:v1.2 .`
 5. Create a persistent volume only if one does not already exist: `docker volume create kings-data`.
-6. Start the service with the existing persistent volume: `docker run -d --name kings --restart unless-stopped --env-file /opt/kings/.env --mount source=kings-data,target=/data -p 127.0.0.1:8080:8080 kings:v1.2`.
+6. Start the service with the existing persistent volume and Docker init reaper: `docker run -d --init --name kings --restart unless-stopped --env-file /opt/kings/.env --mount source=kings-data,target=/data -p 127.0.0.1:8080:8080 kings:v1.2`.
 7. Verify `GET /live`, then wait for `GET /ready` to return HTTP 200 after the first completed scan. Until then `/ready` returns HTTP 503. Check `/health` for stream and market-monitor state.
 8. If remote API access is required, place it behind a TLS reverse proxy and restrict access to the admin routes. Do not expose the admin API directly to the public internet.
 9. Run `python scripts/provider_preflight.py` to check Binance REST plus each enabled optional provider. Run `python scripts/provider_preflight.py --telegram-test` only when you explicitly want one test message sent to the configured Telegram chat.
 10. Confirm `/health` shows both Binance WebSocket connections healthy and that `market_monitor.last_event_at` advances. The readiness check confirms successful REST scans; it does not replace stream verification.
 
 If an existing named Docker volume contains the production database, reuse that exact volume name. Do not create a new empty volume as a substitute. The included `railway.json` is retained for optional Railway compatibility; it is not required for Oracle VM deployment.
+
+The `--init` option is required for this deployment. It provides a small PID 1
+reaper that collects exited child processes and prevents zombie accumulation.
 
 Recommended variables:
 
