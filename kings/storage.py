@@ -2361,9 +2361,12 @@ class Store:
         )
 
         breakdowns = {}
+        # Monthly reports must describe that month. The full history remains
+        # available for the decay comparison, which needs prior observations.
+        breakdown_records = period_records if month is not None else all_records
         for dimension in ("symbol", "side", "engine", "method"):
             grouped = {}
-            for item in all_records:
+            for item in breakdown_records:
                 label = str(item.get(dimension) or "UNKNOWN")
                 grouped.setdefault(label, []).append(item)
             breakdowns[dimension] = []

@@ -62,6 +62,9 @@ class FakeStore:
     def record_run(self, status, summary, started):
         self.run_record = (status, summary, started)
 
+    def edge_report(self):
+        raise RuntimeError("simulated edge analytics failure")
+
 
 def test_liquidity_assessment_failure_does_not_suppress_technical_signal(
     monkeypatch,
@@ -99,6 +102,7 @@ def test_liquidity_assessment_failure_does_not_suppress_technical_signal(
     result = asyncio.run(manager.scan())
 
     assert result["status"] == "OK"
+    assert result["edge_review"] == "FAILED"
     assert result["new_signals"] == 1
     assert manager.store.signals == [candidate]
     assert len(messages) == 2
