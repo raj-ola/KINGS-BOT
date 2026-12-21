@@ -401,7 +401,7 @@ async def _trade_command_reply(message):
     return {"ok": True, "command_reply": True}
 
 
-async def _handle_trade_command(command, parts, store):
+async def _handle_trade_command(command, parts, store, *, idempotency_key=None):
     if command == "/help":
         return await _trade_command_reply(COMMAND_HELP)
 
@@ -447,7 +447,7 @@ async def _handle_trade_command(command, parts, store):
                 "targets": targets,
                 "source_signal_id": signal_id,
                 "notes": "User-confirmed fill recorded through Telegram /take.",
-            })
+            }, idempotency_key=idempotency_key)
         except (TypeError, ValueError, KeyError) as exc:
             return await _trade_command_reply(f"Trade not recorded: {exc}")
 
@@ -479,6 +479,7 @@ async def _handle_trade_command(command, parts, store):
             event_id = store.event(
                 trade_id, event_type, price=price, quantity=quantity,
                 notes="User-confirmed fill recorded through Telegram /event.",
+                idempotency_key=idempotency_key,
             )
             trade = next((row for row in store.trades() if row["id"] == trade_id), {})
             event = next((row for row in store.trade_events(trade_id)
@@ -550,7 +551,14 @@ async def handle_update(update, store):
             or str(sender.get("id")) != str(chat_id)
         ):
             return {"ok": False, "reason": "Manual trade commands require the authorized private chat."}
-        return await _handle_trade_command(command, text.split(), store)
+        update_id = update.get("update_id")
+        command_key = f"telegram-update:{update_id}" if isinstance(update_id, int) else None
+        return await _handle_trade_command(
+            command,
+            text.split(),
+            store,
+            idempotency_key=command_key,
+        )
     if command not in {"/start", "/dashboard"}:
         return {"ok": True, "ignored": True}
     chat = message.get("chat") or {}

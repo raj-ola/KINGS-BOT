@@ -341,7 +341,22 @@ class Store:
                     "source_signal_snapshot": "TEXT",
                     "initial_stop_price": "REAL",
                     "closed_at": "TEXT",
+                    "idempotency_key": "TEXT",
                 },
+            )
+
+            self._ensure_columns(
+                "trade_events",
+                {"idempotency_key": "TEXT"},
+            )
+            self.db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_trades_idempotency_key "
+                "ON trades(idempotency_key) WHERE idempotency_key IS NOT NULL"
+            )
+            self.db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_trade_events_idempotency_key "
+                "ON trade_events(trade_id, idempotency_key) "
+                "WHERE idempotency_key IS NOT NULL"
             )
 
             self.db.execute("""
@@ -1771,7 +1786,21 @@ class Store:
             """, (max(1, min(int(limit), 200)),)).fetchall()
             return [dict(row) for row in rows]
 
-    def add_trade(self, data):
+    @staticmethod
+    def _validate_idempotency_key(idempotency_key):
+        if idempotency_key is None:
+            return None
+        if (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key.strip()
+            or len(idempotency_key) > 200
+        ):
+            raise ValueError(
+                "Idempotency key must be a non-empty string of 200 characters or fewer."
+            )
+        return idempotency_key
+
+    def add_trade(self, data, *, idempotency_key=None):
         validate_trade(
             data["symbol"],
             data["side"],
@@ -1782,6 +1811,7 @@ class Store:
         )
 
         quantity = data.get("quantity")
+        idempotency_key = self._validate_idempotency_key(idempotency_key)
         now = utc_now()
         engine = data.get("engine")
         source_signal_method = data.get("source_signal_method")
@@ -1790,19 +1820,50 @@ class Store:
             source_signal_snapshot = json.dumps(source_signal_snapshot)
 
         with self.lock:
-            if data.get("source_signal_id") is not None:
+            source_signal_id = data.get("source_signal_id")
+            if source_signal_id is not None:
+                try:
+                    source_signal_id = int(source_signal_id)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Source signal ID must be a positive integer.") from exc
+                if source_signal_id <= 0:
+                    raise ValueError("Source signal ID must be a positive integer.")
                 source = self.db.execute(
-                    "SELECT method,payload FROM signals WHERE id=?",
-                    (data["source_signal_id"],),
+                    "SELECT symbol,side,method,payload FROM signals WHERE id=?",
+                    (source_signal_id,),
                 ).fetchone()
-                if source:
-                    source_signal_method = source_signal_method or source["method"]
-                    try:
-                        source_payload = json.loads(source["payload"] or "{}")
-                        engine = engine or source_payload.get("engine")
-                        source_signal_snapshot = source_signal_snapshot or json.dumps(source_payload)
-                    except (TypeError, ValueError, AttributeError):
-                        pass
+                if source is None:
+                    raise ValueError("Source signal was not found.")
+                if source["symbol"] != data["symbol"] or source["side"] != data["side"]:
+                    raise ValueError("Source signal symbol and side must match the confirmed trade.")
+                source_signal_method = source_signal_method or source["method"]
+                try:
+                    source_payload = json.loads(source["payload"] or "{}")
+                    engine = engine or source_payload.get("engine")
+                    source_signal_snapshot = source_signal_snapshot or json.dumps(source_payload)
+                except (TypeError, ValueError, AttributeError):
+                    pass
+
+            if idempotency_key is not None:
+                existing = self.db.execute(
+                    "SELECT id,symbol,side,entry_price,quantity,stop_price,targets,source_signal_id "
+                    "FROM trades WHERE idempotency_key=?",
+                    (idempotency_key,),
+                ).fetchone()
+                if existing is not None:
+                    existing_targets = json.loads(existing["targets"] or "[]")
+                    if (
+                        existing["symbol"] != data["symbol"]
+                        or existing["side"] != data["side"]
+                        or float(existing["entry_price"]) != float(data["entry_price"])
+                        or existing["quantity"] != quantity
+                        or float(existing["stop_price"]) != float(data["stop_price"])
+                        or existing_targets != data["targets"]
+                        or existing["source_signal_id"] != source_signal_id
+                    ):
+                        raise ValueError("Idempotency key was already used for a different trade.")
+                    return int(existing["id"])
+
             cur = self.db.execute("""
                 INSERT INTO trades
                 (
@@ -1816,6 +1877,7 @@ class Store:
                     targets,
                     status,
                     source_signal_id,
+                    idempotency_key,
                     source_signal_method,
                     source_signal_snapshot,
                     notes,
@@ -1823,7 +1885,7 @@ class Store:
                     created_at,
                     updated_at
                 )
-                VALUES(?,?,?,?,?,?,?,?,'OPEN',?,?,?,?,?,?,?)
+                VALUES(?,?,?,?,?,?,?,?,'OPEN',?,?,?,?,?,?,?,?)
             """, (
                 data["symbol"],
                 data["side"],
@@ -1833,7 +1895,8 @@ class Store:
                 data["stop_price"],
                 data.get("initial_stop_price", data["stop_price"]),
                 json.dumps(data["targets"]),
-                data.get("source_signal_id"),
+                source_signal_id,
+                idempotency_key,
                 source_signal_method,
                 source_signal_snapshot,
                 data.get("notes", ""),
@@ -1876,11 +1939,14 @@ class Store:
         price=None,
         quantity=None,
         notes="",
+        idempotency_key=None,
     ):
         if event_type not in ALLOWED_EVENTS:
             raise ValueError(
                 "Unsupported trade event type."
             )
+
+        idempotency_key = self._validate_idempotency_key(idempotency_key)
 
         if price is not None:
             if (
@@ -1913,6 +1979,18 @@ class Store:
                     "price and quantity."
                 )
 
+        if event_type in {
+            "STOP_CONFIRMED",
+            "STRUCTURAL_SL_CONFIRMED",
+            "BREAKEVEN_STOP_CONFIRMED",
+            "TP1_CONFIRMED",
+            "TP2_CONFIRMED",
+            "TP3_CONFIRMED",
+            "FULL_TP_CONFIRMED",
+            "CLOSED",
+        } and price is None:
+            raise ValueError("A confirmed closure requires the actual exit price.")
+
         with self.lock:
             try:
                 self.db.execute("BEGIN IMMEDIATE")
@@ -1924,6 +2002,25 @@ class Store:
 
                 if not trade:
                     raise ValueError("Trade not found.")
+
+                if idempotency_key is not None:
+                    existing = self.db.execute(
+                        "SELECT id,event_type,price,quantity,notes FROM trade_events "
+                        "WHERE trade_id=? AND idempotency_key=?",
+                        (trade_id, idempotency_key),
+                    ).fetchone()
+                    if existing is not None:
+                        if (
+                            existing["event_type"] != event_type
+                            or existing["price"] != price
+                            or existing["quantity"] != quantity
+                            or existing["notes"] != notes
+                        ):
+                            raise ValueError(
+                                "Idempotency key was already used for a different event."
+                            )
+                        self.db.commit()
+                        return int(existing["id"])
 
                 if trade["status"] != "OPEN":
                     raise ValueError("Trade is already closed.")
@@ -2010,8 +2107,8 @@ class Store:
 
                 cursor = self.db.execute("""
                     INSERT INTO trade_events
-                    (trade_id,event_type,price,quantity,notes,created_at)
-                    VALUES(?,?,?,?,?,?)
+                    (trade_id,event_type,price,quantity,notes,created_at,idempotency_key)
+                    VALUES(?,?,?,?,?,?,?)
                 """, (
                     trade_id,
                     event_type,
@@ -2019,6 +2116,7 @@ class Store:
                     quantity,
                     notes,
                     utc_now(),
+                    idempotency_key,
                 ))
 
                 self.db.commit()

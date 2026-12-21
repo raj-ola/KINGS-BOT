@@ -187,11 +187,10 @@ def test_stream_start_rolls_back_if_second_task_creation_fails(monkeypatch):
                 coro.close()
                 raise RuntimeError("Simulated second task failure.")
 
-            task = original_create_task(
-                coro,
-                name=name,
-                context=context,
-            )
+            # Python 3.10's asyncio.create_task does not accept the Python
+            # 3.11+ ``context`` keyword. The test does not need to alter task
+            # context, so keep the compatibility shim minimal.
+            task = original_create_task(coro, name=name)
             created.append(task)
             return task
 
@@ -245,11 +244,10 @@ def test_controller_start_rolls_back_if_monitor_creation_fails(monkeypatch):
                 coro.close()
                 raise RuntimeError("Simulated monitor task failure.")
 
-            task = original_create_task(
-                coro,
-                name=name,
-                context=context,
-            )
+            # Python 3.10's asyncio.create_task does not accept the Python
+            # 3.11+ ``context`` keyword. The test does not need to alter task
+            # context, so keep the compatibility shim minimal.
+            task = original_create_task(coro, name=name)
             created.append(task)
             return task
 

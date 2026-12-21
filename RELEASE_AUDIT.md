@@ -1,5 +1,100 @@
 # KINGS V1.2 integration release audit
 
+## Independent release-readiness addendum — 16 Dec 2026
+
+Scope: development workspace `/opt/kings/development/kings-v1.2.1` only. The
+production workspace, production database, production credentials and
+production image were not modified.
+
+### Final verification
+
+- Git revision: `6ef0853f58d302bca2ca21af5a273c1d30f1fb88`, branch `main`, clean
+  before audit changes, tracking `origin/main`.
+- Python 3.12.16 isolated container: compile check passed; complete regression
+  suite passed **224 tests**. The suite emitted one external
+  Starlette/HTTPX `TestClient` deprecation warning; it did not affect runtime
+  behavior. The local `.venv` is Python 3.10 and was not used as release
+  evidence.
+- Focused trade-integrity regression suite passed after corrections: **34
+  tests**.
+- `pip-audit -r requirements.txt`: **No known vulnerabilities found**.
+- Development image `kings:v1.2.1-audit-dev` built successfully from the
+  Python 3.12 Dockerfile.
+- Isolated persistent-volume smoke test passed: a root-owned mounted `/data`
+  was initialized, the service dropped to the `kings` user for application
+  execution, SQLite was created, `/live` returned HTTP 200, and `/ready`
+  returned HTTP 200 after the first successful two-symbol scan. Telegram was
+  unconfigured, so notification delivery was intentionally not tested.
+- Controlled SQLite fixture workload: 500 signal upserts and 100 reads on
+  Python 3.12; write p50/p95 were 0.001/0.001 ms and read p50/p95 were
+  0.000/0.000 ms in this small in-container fixture. These are smoke-test
+  measurements, not production-capacity benchmarks.
+- Development provider preflight passed for NEARUSDT and AAVEUSDT using
+  Binance public REST data. Blockmetric, BingX and Telegram delivery were
+  explicitly not requested in this run.
+- Authenticated API smoke passed on the isolated image: readiness returned
+  200, repeated trade registration returned the same trade ID, repeated
+  partial-exit submission returned the same event ID with HTTP 200, and the
+  resulting remaining quantity/P&L changed only once.
+- Container restart persistence passed on the same isolated mounted volume:
+  the second container reached readiness and recovered the confirmed open
+  trade from SQLite.
+
+### Corrections applied
+
+- Confirmed trades linked with `source_signal_id` now require an existing
+  signal with matching symbol and side; missing or mismatched links are
+  rejected instead of corrupting engine/symbol attribution.
+- Trade registrations and trade events accept persisted `Idempotency-Key`
+  values. Exact retries return the original record; key reuse with different
+  data is rejected. Telegram command updates derive a stable key from the
+  Telegram update ID.
+- Confirmed closure events now require the actual exit price, preventing a
+  confirmed WIN/LOSS record with an invented zero-P&L exit.
+- Idempotent event retries now commit their read-only transaction before
+  returning, preventing a subsequent notification or database write from
+  failing with `cannot start a transaction within a transaction`.
+- Docker startup now repairs runtime `/data` ownership before dropping to the
+  unprivileged `kings` user, fixing persistent-volume startup failure.
+- Runtime API version now reports `1.2.1`.
+
+### Retrospective trading-signal evidence
+
+No SQLite signal/outcome export was present in the repository, so no unique
+opportunity counts, resolved outcome rates, expectancy, profit factor or
+drawdown are claimed. `historical_ledger.json` contains five qualitative
+historical records; it explicitly lacks exact exits, fees, realized P&L and
+complete exchange history. Those records remain separate from application
+performance populations and must not be used as execution statistics.
+
+### Release decision
+
+**Development release audit: SUCCESS. Production release: SUCCESS.**
+The code, isolated build, provider preflight, API, restart-persistence and
+runtime gates pass.
+
+### Authorized production validation and rollout — 16 Dec 2026
+
+- The prior container was retained as `kings-pre-audit-20261216` in the
+  stopped state for rollback.
+- The tested candidate was deployed as
+  `kings:v1.2.1-performance-audited-20261216` with image ID
+  `sha256:ac86e15304b3a61d82bd2fee7ac569f02a0506cc2483583e0d162207cde95096`.
+- The existing `kings-data` persistent volume and root-owned mode-600
+  environment file were reused without exposing their contents.
+- Production `/live` and `/ready` returned HTTP 200; OpenAPI reports version
+  `1.2.1` and exposes `Idempotency-Key` support.
+- `/health` reported healthy readiness, synchronized NEARUSDT/AAVEUSDT order
+  books, connected public and market WebSockets, zero dropped events and zero
+  market-monitor notification failures.
+- Production provider preflight passed Binance, Blockmetric, BingX and the
+  explicitly authorized live Telegram delivery test. No exchange order,
+  amendment or cancellation was performed.
+- The application process runs as the unprivileged `kings` user; only the
+  entrypoint performs volume ownership initialization.
+
+Production is now running the audited release in observe/manual-execution mode.
+
 ## Verified in this working copy
 - Symbol allowlist remains NEARUSDT and AAVEUSDT only.
 - Binance integration is public market-data only; no exchange order-placement, amendment or cancellation code is present.

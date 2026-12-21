@@ -105,7 +105,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="KINGS V1",
-    version="1.0.0",
+    version="1.2.1",
     lifespan=lifespan,
 )
 
@@ -325,6 +325,7 @@ async def dashboard(
 async def add_trade(
     body: TradeIn,
     x_kings_token: str | None = Header(default=None),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     auth(x_kings_token)
 
@@ -338,7 +339,10 @@ async def add_trade(
             body.targets,
         )
 
-        trade_id = manager.store.add_trade(body.model_dump())
+        trade_id = manager.store.add_trade(
+            body.model_dump(),
+            idempotency_key=idempotency_key,
+        )
 
     except ValueError as exc:
         raise HTTPException(400, str(exc))
@@ -376,6 +380,7 @@ async def add_event(
     trade_id: int,
     body: EventIn,
     x_kings_token: str | None = Header(default=None),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     auth(x_kings_token)
 
@@ -386,6 +391,7 @@ async def add_event(
             body.price,
             body.quantity,
             body.notes,
+            idempotency_key=idempotency_key,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc))

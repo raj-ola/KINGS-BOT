@@ -82,6 +82,77 @@ def test_storage_revalidates_trade_before_inserting(tmp_path):
         store.close()
 
 
+def test_trade_source_signal_must_match_symbol_and_side(tmp_path):
+    store = make_store(tmp_path)
+    signal = {
+        "symbol": "NEARUSDT",
+        "side": "LONG",
+        "method": "4H_DEMAND_FIRST_TOUCH",
+        "entry_low": 4.9,
+        "entry_high": 5.1,
+        "stop": 4.7,
+        "targets": [5.5, 5.8],
+        "structural_invalidation": 4.7,
+        "source_candle_close": 100,
+    }
+    try:
+        signal_id = store.add_signal(signal)["signal_id"]
+        with pytest.raises(ValueError, match="symbol and side"):
+            store.add_trade({
+                "symbol": "AAVEUSDT",
+                "side": "SHORT",
+                "entry_price": 100,
+                "quantity": 1,
+                "stop_price": 110,
+                "targets": [90],
+                "source_signal_id": signal_id,
+            })
+        assert store.trades() == []
+    finally:
+        store.close()
+
+
+def test_trade_and_event_idempotency_keys_do_not_double_apply(tmp_path):
+    store = make_store(tmp_path)
+    try:
+        trade_id = store.add_trade(valid_long(), idempotency_key="fill-1")
+        assert store.add_trade(valid_long(), idempotency_key="fill-1") == trade_id
+        assert len(store.trades()) == 1
+
+        first = store.event(
+            trade_id,
+            "PARTIAL_EXIT_CONFIRMED",
+            price=5.40,
+            quantity=0.5,
+            idempotency_key="exit-1",
+        )
+        second = store.event(
+            trade_id,
+            "PARTIAL_EXIT_CONFIRMED",
+            price=5.40,
+            quantity=0.5,
+            idempotency_key="exit-1",
+        )
+        trade = store.trades(open_only=True)[0]
+        assert second == first
+        assert trade["remaining_quantity"] == pytest.approx(1.5)
+        assert trade["realized_pnl"] == pytest.approx(0.2)
+        assert store.claim_notification("after-idempotent-event") is True
+    finally:
+        store.close()
+
+
+def test_idempotency_key_cannot_be_reused_for_different_event(tmp_path):
+    store = make_store(tmp_path)
+    try:
+        trade_id = store.add_trade(valid_long())
+        store.event(trade_id, "PARTIAL_EXIT_CONFIRMED", price=5.40, quantity=0.5, idempotency_key="exit-1")
+        with pytest.raises(ValueError, match="different event"):
+            store.event(trade_id, "PARTIAL_EXIT_CONFIRMED", price=5.30, quantity=0.5, idempotency_key="exit-1")
+    finally:
+        store.close()
+
+
 def test_partial_exit_reduces_remaining_quantity(tmp_path):
     store = make_store(tmp_path)
 
@@ -161,6 +232,17 @@ def test_closed_trade_rejects_duplicate_closure(tmp_path):
 
         with pytest.raises(ValueError, match="already closed"):
             store.event(trade_id, "CLOSED", price=5.50)
+    finally:
+        store.close()
+
+
+def test_confirmed_closure_requires_actual_exit_price(tmp_path):
+    store = make_store(tmp_path)
+    try:
+        trade_id = store.add_trade(valid_long())
+        with pytest.raises(ValueError, match="actual exit price"):
+            store.event(trade_id, "FULL_TP_CONFIRMED")
+        assert store.trades(open_only=True)[0]["status"] == "OPEN"
     finally:
         store.close()
 

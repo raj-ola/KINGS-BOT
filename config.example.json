@@ -1,0 +1,7 @@
+{
+  "evidence_db_path": "edge-refiner/evidence.sqlite3",
+  "report_dir": "edge-refiner/reports",
+  "min_sample_size": 30,
+  "stale_after_seconds": 90,
+  "bot_name": "kings-edge-refiner"
+}

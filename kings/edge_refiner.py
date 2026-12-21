@@ -1,0 +1,592 @@
+"""Isolated, observation-only Edge Refiner for KINGS.
+
+This module deliberately has no imports from strategy, manager, execution, or
+deployment code.  It reads a KINGS SQLite database in read-only mode and writes
+only to its own evidence database and report directory.  It cannot place,
+change, or cancel orders and it never edits KINGS configuration.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+REFINER_VERSION = "1.0.0"
+EVIDENCE_SCHEMA_VERSION = "1.0"
+APPROVED_SYMBOLS = {"NEARUSDT", "AAVEUSDT"}
+APPROVED_DIRECTIONS = {"LONG", "SHORT"}
+LIFECYCLE_EVENT_TYPES = (
+    "GENERATED", "ACCEPTED_QUALIFIED", "REJECTED", "INVALIDATED",
+    "EXPIRED", "MISSED", "NEAR_MISS",
+)
+OUTCOME_EVENT_TYPES = ("CONFIRMED_OUTCOME", "PAPER_OUTCOME")
+HEALTH_EVENT_TYPES = (
+    "PROVIDER_HEALTH", "STALE_INPUT", "PROVIDER_OBSERVATION",
+    "RUNTIME_HEALTH", "RESTART", "SILENT_FAILURE",
+)
+PROPOSAL_FIELDS = (
+    "bot_name", "refiner_version", "proposal_version", "baseline_version",
+    "evidence_window", "dataset_ids", "dataset_hashes", "evidence_fingerprint",
+    "observed_weakness", "supporting_metrics", "proposed_change",
+    "affected_component", "expected_impact", "required_sample_size",
+    "validation_plan", "leakage_checks", "risks", "rollback_plan",
+    "approval_status", "created_at", "review_date", "expiry_date",
+)
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class EdgeRefinerConfig:
+    evidence_db_path: str = "edge-refiner/evidence.sqlite3"
+    report_dir: str = "edge-refiner/reports"
+    min_sample_size: int = 30
+    stale_after_seconds: int = 90
+    bot_name: str = "kings-edge-refiner"
+
+    @classmethod
+    def from_env(cls) -> "EdgeRefinerConfig":
+        def integer(name: str, default: int) -> int:
+            try:
+                value = int(os.getenv(name, default))
+            except (TypeError, ValueError):
+                raise ValueError(f"{name} must be an integer")
+            return value if value > 0 else raise_value(name)
+
+        return cls(
+            evidence_db_path=os.getenv("KINGS_EDGE_EVIDENCE_DB", cls.evidence_db_path),
+            report_dir=os.getenv("KINGS_EDGE_REPORT_DIR", cls.report_dir),
+            min_sample_size=integer("KINGS_EDGE_MIN_SAMPLE", cls.min_sample_size),
+            stale_after_seconds=integer("KINGS_EDGE_STALE_SECONDS", cls.stale_after_seconds),
+            bot_name=os.getenv("KINGS_EDGE_BOT_NAME", cls.bot_name),
+        )
+
+
+def raise_value(name: str) -> int:
+    raise ValueError(f"{name} must be greater than zero")
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, default=str, separators=(",", ":"))
+
+
+def _parse(value: Any, default: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(value or "")
+    except (TypeError, json.JSONDecodeError):
+        return default
+
+
+def _event_id(event: Mapping[str, Any]) -> str:
+    raw = _json({k: event.get(k) for k in sorted(event) if k != "event_id"})
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _validity(event: Mapping[str, Any], *, stale_after_seconds: int) -> tuple[str, bool]:
+    """Classify provider/input health without treating absent timestamps as fresh."""
+    event_type = str(event.get("event_type", "")).upper()
+    provider_observation = bool(event.get("provider")) and event_type in {
+        "PROVIDER_HEALTH", "STALE_INPUT", "PROVIDER_OBSERVATION"
+    }
+    if not provider_observation:
+        return "VALID", False
+    payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
+    status = str(event.get("status", payload.get("status", ""))).upper()
+    missing = event.get("missing_inputs", payload.get("missing_inputs", [])) or []
+    if status in {"FAILED", "FAILURE", "INCOMPLETE", "PARTIAL", "UNAVAILABLE", "MISSING", "STALE"}:
+        return status, status == "STALE"
+    if missing:
+        return "INCOMPLETE", False
+    freshness = event.get("freshness_seconds", payload.get("freshness_seconds"))
+    try:
+        if freshness is not None and float(freshness) > stale_after_seconds:
+            return "STALE", True
+    except (TypeError, ValueError):
+        return "INCOMPLETE", False
+    if freshness is None and not event.get("observed_at"):
+        return "INCOMPLETE", False
+    observed_at = event.get("observed_at")
+    if observed_at:
+        try:
+            stamp = datetime.fromisoformat(str(observed_at).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - stamp).total_seconds()
+            if age > stale_after_seconds:
+                return "STALE", True
+        except ValueError:
+            return "INCOMPLETE", False
+    return "VALID", False
+
+
+class EdgeEvidenceStore:
+    """Separate append-only evidence and proposal store."""
+
+    def __init__(self, path: str | Path, *, stale_after_seconds: int = 90):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(self.path))
+        self.stale_after_seconds = stale_after_seconds
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS evidence_events(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          event_id TEXT NOT NULL UNIQUE,
+          schema_version TEXT NOT NULL,
+          dataset_id TEXT NOT NULL,
+          source_kind TEXT NOT NULL,
+          source_id TEXT,
+          event_type TEXT NOT NULL,
+          symbol TEXT,
+          direction TEXT,
+          timeframe TEXT,
+          setup_method TEXT,
+          entry_price REAL,
+          entry_low REAL,
+          entry_high REAL,
+          stop_price REAL,
+          targets_json TEXT NOT NULL,
+          invalidation REAL,
+          lifecycle TEXT,
+          outcome TEXT,
+          regime TEXT,
+          provider TEXT,
+          paper_simulation INTEGER NOT NULL DEFAULT 0,
+          observed_at TEXT,
+          freshness_seconds REAL,
+          latency_ms REAL,
+          missing_inputs_json TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_edge_evidence_dimensions
+          ON evidence_events(symbol,direction,timeframe,setup_method,event_type);
+        CREATE TABLE IF NOT EXISTS proposals(
+          proposal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+          proposal_json TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS audit_log(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          action TEXT NOT NULL,
+          event_id TEXT,
+          proposal_id INTEGER,
+          detail_json TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        """)
+        self._ensure_column("evidence_events", "validity_status", "TEXT NOT NULL DEFAULT 'VALID'")
+        self._ensure_column("evidence_events", "is_stale", "INTEGER NOT NULL DEFAULT 0")
+        self.db.commit()
+
+    def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        columns = {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")}
+        if column not in columns:
+            self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+    def append(self, event: Mapping[str, Any], *, dataset_id: str, source_kind: str,
+               source_id: str | None = None) -> bool:
+        event = dict(event)
+        symbol = event.get("symbol")
+        direction = event.get("direction", event.get("side"))
+        if symbol is not None and symbol not in APPROVED_SYMBOLS:
+            raise ValueError(f"Unapproved symbol: {symbol}")
+        if direction is not None and direction not in APPROVED_DIRECTIONS:
+            raise ValueError(f"Invalid direction: {direction}")
+        validity_status, is_stale = _validity(event, stale_after_seconds=self.stale_after_seconds)
+        event_id = event.get("event_id") or _event_id(event)
+        values = (
+            event_id, EVIDENCE_SCHEMA_VERSION, dataset_id, source_kind, source_id,
+            event.get("event_type", "OBSERVATION"), symbol, direction,
+            event.get("timeframe", event.get("engine")), event.get("setup_method", event.get("method")),
+            event.get("entry_price"), event.get("entry_low"), event.get("entry_high"),
+            event.get("stop_price", event.get("stop")), _json(event.get("targets", [])),
+            event.get("invalidation", event.get("structural_invalidation")), event.get("lifecycle"),
+            event.get("outcome"), event.get("regime"), event.get("provider"),
+            int(bool(event.get("paper_simulation", False))), event.get("observed_at"),
+            event.get("freshness_seconds"), event.get("latency_ms"),
+            _json(event.get("missing_inputs", [])), _json(event), utc_now(),
+        )
+        cur = self.db.execute("""
+          INSERT OR IGNORE INTO evidence_events
+          (event_id,schema_version,dataset_id,source_kind,source_id,event_type,symbol,direction,
+           timeframe,setup_method,entry_price,entry_low,entry_high,stop_price,targets_json,
+           invalidation,lifecycle,outcome,regime,provider,paper_simulation,observed_at,
+           freshness_seconds,latency_ms,missing_inputs_json,payload_json,created_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """, values)
+        self.db.execute(
+            "INSERT INTO audit_log(action,event_id,detail_json,created_at) VALUES(?,?,?,?)",
+            ("EVIDENCE_APPEND" if cur.rowcount else "EVIDENCE_DUPLICATE", event_id,
+             _json({"dataset_id": dataset_id, "source_kind": source_kind}), utc_now()),
+        )
+        self.db.execute(
+            "UPDATE evidence_events SET validity_status=?,is_stale=? WHERE event_id=?",
+            (validity_status, int(is_stale), event_id),
+        )
+        self.db.commit()
+        return cur.rowcount == 1
+
+    def events(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.db.execute("SELECT * FROM evidence_events ORDER BY id")]
+
+    def save_proposal(self, proposal: Mapping[str, Any]) -> int:
+        missing = [field for field in PROPOSAL_FIELDS if field not in proposal]
+        if missing:
+            raise ValueError(f"Proposal missing required fields: {', '.join(missing)}")
+        if proposal["approval_status"] not in {"PENDING_HUMAN", "APPROVED", "REJECTED", "EXPIRED"}:
+            raise ValueError("approval_status is invalid")
+        cur = self.db.execute(
+            "INSERT INTO proposals(proposal_json,created_at) VALUES(?,?)",
+            (_json(dict(proposal)), utc_now()),
+        )
+        proposal_id = int(cur.lastrowid)
+        self.db.execute(
+            "INSERT INTO audit_log(action,proposal_id,detail_json,created_at) VALUES(?,?,?,?)",
+            ("PROPOSAL_CREATED", proposal_id, _json({"approval_status": proposal["approval_status"]}), utc_now()),
+        )
+        self.db.commit()
+        return proposal_id
+
+    def close(self) -> None:
+        self.db.close()
+
+
+class KingsSQLiteReader:
+    """Read-only adapter for the known KINGS SQLite evidence tables.
+
+    The adapter owns the source connection so the refiner cannot accidentally
+    reuse its writable evidence connection for KINGS state.  SQLite's
+    ``mode=ro`` URI and ``query_only`` pragma provide two independent guards
+    against source writes.
+    """
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path).resolve()
+        self.connection = sqlite3.connect(
+            f"file:{self.path}?mode=ro", uri=True,
+        )
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA query_only=ON")
+        if self.connection.execute("PRAGMA query_only").fetchone()[0] != 1:
+            self.connection.close()
+            raise RuntimeError("KINGS SQLite source is not query-only")
+
+    def has_table(self, name: str) -> bool:
+        return self.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (name,),
+        ).fetchone() is not None
+
+    def columns(self, name: str) -> set[str]:
+        if not self.has_table(name):
+            return set()
+        return {row[1] for row in self.connection.execute(f"PRAGMA table_info({name})")}
+
+    def rows(self, query: str, parameters: tuple[Any, ...] = ()) -> Iterable[sqlite3.Row]:
+        return self.connection.execute(query, parameters)
+
+    def close(self) -> None:
+        self.connection.close()
+
+
+class EdgeRefiner:
+    """One-shot collector/report builder. No background loop is provided."""
+
+    def __init__(self, config: EdgeRefinerConfig | None = None, store: EdgeEvidenceStore | None = None):
+        self.config = config or EdgeRefinerConfig.from_env()
+        self.store = store or EdgeEvidenceStore(
+            self.config.evidence_db_path,
+            stale_after_seconds=self.config.stale_after_seconds,
+        )
+
+    def ingest_records(self, records: Iterable[Mapping[str, Any]], *, dataset_id: str,
+                       source_kind: str = "supplied_evidence") -> dict[str, int]:
+        counts = Counter()
+        for record in records:
+            self.store.append(record, dataset_id=dataset_id, source_kind=source_kind,
+                              source_id=str(record.get("source_id")) if record.get("source_id") is not None else None)
+            counts[record.get("event_type", "OBSERVATION")] += 1
+        return dict(counts)
+
+    def ingest_kings_sqlite(self, source_path: str | Path, *, dataset_id: str = "kings-sqlite") -> dict[str, int]:
+        """Read known KINGS tables without opening them for writes."""
+        source = KingsSQLiteReader(source_path)
+        counts = Counter()
+        try:
+            if source.has_table("signals"):
+                signal_columns = source.columns("signals")
+                lifecycle_column = "lifecycle_status" if "lifecycle_status" in signal_columns else None
+                signal_filter = "WHERE COALESCE(lifecycle_status,'ACTIVE')!='SUPERSEDED'" if lifecycle_column else ""
+                for row in source.rows(f"SELECT * FROM signals {signal_filter}"):
+                    raw = dict(row); payload = _parse(raw.get("payload"), {})
+                    base = {**payload, "symbol": raw.get("symbol"), "side": raw.get("side"),
+                            "method": raw.get("method"), "lifecycle": raw.get("lifecycle_status"),
+                            "source_id": f"signal:{raw['id']}", "timeframe": payload.get("engine"),
+                            "observed_at": raw.get("updated_at") or raw.get("created_at")}
+                    event_type = "GENERATED"
+                    if payload.get("grade") or payload.get("status") == "ACTIONABLE_SIGNAL":
+                        event_type = "ACCEPTED_QUALIFIED"
+                    self.store.append({**base, "event_type": event_type}, dataset_id=dataset_id, source_kind="kings_signals", source_id=f"signal:{raw['id']}")
+                    counts[event_type] += 1
+                    if raw.get("lifecycle_status") in {"INVALIDATED", "EXPIRED", "MISSED", "NEAR_MISS", "REJECTED"}:
+                        event_type = str(raw["lifecycle_status"])
+                        self.store.append({**base, "event_type": event_type}, dataset_id=dataset_id, source_kind="kings_signal_lifecycle", source_id=f"signal:{raw['id']}:{event_type}")
+                        counts[event_type] += 1
+            if source.has_table("signal_events"):
+                event_columns = source.columns("signal_events")
+                if {"id", "event_type", "created_at"}.issubset(event_columns):
+                    snapshot_column = "snapshot_json" if "snapshot_json" in event_columns else None
+                    signal_event_query = "SELECT * FROM signal_events ORDER BY id"
+                    for row in source.rows(signal_event_query):
+                        snapshot = _parse(row[snapshot_column], {}) if snapshot_column else {}
+                        event_type = {"CREATED": "GENERATED"}.get(str(row["event_type"]), str(row["event_type"]))
+                        mapped = {**snapshot, "event_type": event_type, "source_id": f"signal_event:{row['id']}",
+                                  "lifecycle": snapshot.get("lifecycle_status"), "observed_at": row["created_at"]}
+                        self.store.append(mapped, dataset_id=dataset_id, source_kind="kings_signal_events", source_id=f"signal_event:{row['id']}")
+                        counts[event_type] += 1
+            if source.has_table("trades"):
+                for row in source.rows("SELECT * FROM trades"):
+                    raw = dict(row); snapshot = _parse(raw.get("source_signal_snapshot"), {})
+                    event = {**snapshot, **raw, "direction": raw.get("side"), "event_type": "PAPER_OUTCOME" if raw.get("paper_simulation") else "CONFIRMED_OUTCOME",
+                             "outcome": raw.get("outcome"), "source_id": f"trade:{raw['id']}", "setup_method": raw.get("source_signal_method") or snapshot.get("method"),
+                             "timeframe": raw.get("engine") or snapshot.get("engine")}
+                    self.store.append(event, dataset_id=dataset_id, source_kind="kings_trades", source_id=f"trade:{raw['id']}")
+                    counts[event["event_type"]] += 1
+            if source.has_table("scan_runs"):
+                scan_columns = source.columns("scan_runs")
+                if {"id", "status"}.issubset(scan_columns):
+                    for row in source.rows("SELECT * FROM scan_runs ORDER BY id"):
+                        raw = dict(row); summary = _parse(raw.get("summary"), {})
+                        self.store.append({"event_type": "RUNTIME_HEALTH", "observed_at": raw.get("finished_at") or raw.get("started_at"),
+                                          "payload": summary, "status": raw.get("status"),
+                                          "missing_inputs": summary.get("missing_inputs", [])}, dataset_id=dataset_id,
+                                          source_kind="kings_scan_runs", source_id=f"scan:{raw['id']}")
+                        counts["RUNTIME_HEALTH"] += 1
+                        for provider, status in (summary.get("providers") or {}).items():
+                            self.store.append({"event_type": "PROVIDER_HEALTH", "provider": provider, "status": status,
+                                              "observed_at": raw.get("finished_at"), "payload": {"status": status}},
+                                             dataset_id=dataset_id, source_kind="kings_scan_provider", source_id=f"scan:{raw['id']}:{provider}")
+                            counts["PROVIDER_HEALTH"] += 1
+            if source.has_table("notification_deliveries"):
+                notification_columns = source.columns("notification_deliveries")
+                if "dedupe_key" in notification_columns:
+                    for row in source.rows("SELECT * FROM notification_deliveries"):
+                        raw = dict(row)
+                        self.store.append({"event_type": "ALERT_DELIVERY", "outcome": raw.get("status"), "observed_at": raw.get("sent_at") or raw.get("created_at"),
+                                          "payload": raw}, dataset_id=dataset_id, source_kind="kings_notifications", source_id=f"notification:{raw['dedupe_key']}")
+                        counts["ALERT_DELIVERY"] += 1
+            return dict(counts)
+        finally:
+            source.close()
+
+    def _metric_rows(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        dimensions = ("symbol", "direction", "timeframe", "setup_method", "regime", "provider")
+        provider_events = [event for event in events if event["event_type"] in {"PROVIDER_HEALTH", "STALE_INPUT", "PROVIDER_OBSERVATION"}]
+        health_issues = sorted({
+            event.get("validity_status", "INCOMPLETE")
+            for event in provider_events
+            if event.get("validity_status", "INCOMPLETE") != "VALID"
+        })
+        grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+        for event in events:
+            if event["event_type"] not in {"CONFIRMED_OUTCOME", "PAPER_OUTCOME", "ACCEPTED_QUALIFIED", "INVALIDATED", "EXPIRED", "MISSED", "NEAR_MISS"}:
+                continue
+            grouped[tuple(event.get(d) or "UNKNOWN" for d in dimensions)].append(event)
+        rows = []
+        for key, group in sorted(grouped.items(), key=lambda item: tuple(map(str, item[0]))):
+            outcomes = [e for e in group if e.get("event_type") in {"CONFIRMED_OUTCOME", "PAPER_OUTCOME"} and e.get("outcome")]
+            wins = sum(e.get("outcome") == "WIN" for e in outcomes)
+            losses = sum(e.get("outcome") == "LOSS" for e in outcomes)
+            sample = len(outcomes)
+            rows.append({**dict(zip(dimensions, key)), "evidence_count": len(group), "outcome_sample": sample,
+                         "wins": wins, "losses": losses, "win_rate": (wins / sample if sample else None),
+                         "input_health_issues": health_issues,
+                         "insufficient_evidence": sample < self.config.min_sample_size or bool(health_issues),
+                         "classification": "INSUFFICIENT_EVIDENCE" if sample < self.config.min_sample_size or health_issues else "OBSERVATION_ONLY"})
+        return rows
+
+    @staticmethod
+    def _count_by(values: Iterable[Any]) -> dict[str, int]:
+        return dict(sorted(Counter(str(value or "UNKNOWN") for value in values).items()))
+
+    def _deterministic_summary(self, events: list[dict[str, Any]]) -> dict[str, Any]:
+        """Return auditable counts without inferring absent lifecycle evidence."""
+        lifecycle = {
+            name: sum(event["event_type"] == name for event in events)
+            for name in LIFECYCLE_EVENT_TYPES
+        }
+        outcomes = {
+            name: sum(event["event_type"] == name for event in events)
+            for name in OUTCOME_EVENT_TYPES
+        }
+        direction_summary: dict[str, dict[str, Any]] = {}
+        for direction in sorted(APPROVED_DIRECTIONS):
+            selected = [event for event in events if event.get("direction") == direction]
+            directional_outcomes = [
+                event for event in selected
+                if event["event_type"] in OUTCOME_EVENT_TYPES and event.get("outcome")
+            ]
+            wins = sum(event.get("outcome") == "WIN" for event in directional_outcomes)
+            losses = sum(event.get("outcome") == "LOSS" for event in directional_outcomes)
+            direction_summary[direction] = {
+                "event_count": len(selected),
+                "lifecycle_counts": {
+                    name: sum(event["event_type"] == name for event in selected)
+                    for name in LIFECYCLE_EVENT_TYPES
+                },
+                "confirmed_outcomes": sum(event["event_type"] == "CONFIRMED_OUTCOME" for event in selected),
+                "paper_outcomes": sum(event["event_type"] == "PAPER_OUTCOME" for event in selected),
+                "wins": wins,
+                "losses": losses,
+                "resolved_outcomes": len(directional_outcomes),
+                "win_rate": wins / len(directional_outcomes) if directional_outcomes else None,
+            }
+
+        provider_events = [event for event in events if event["event_type"] in {
+            "PROVIDER_HEALTH", "STALE_INPUT", "PROVIDER_OBSERVATION"
+        }]
+        freshness_values = [
+            float(event["freshness_seconds"])
+            for event in provider_events
+            if event.get("freshness_seconds") is not None
+        ]
+        latency_values = [
+            float(event["latency_ms"])
+            for event in provider_events
+            if event.get("latency_ms") is not None
+        ]
+        health_statuses = []
+        for event in provider_events:
+            payload = _parse(event.get("payload_json"), {})
+            health_statuses.append(event.get("status") or payload.get("status"))
+        alert_events = [event for event in events if event["event_type"] == "ALERT_DELIVERY"]
+        runtime_events = [event for event in events if event["event_type"] in {"RUNTIME_HEALTH", "RESTART", "SILENT_FAILURE"}]
+
+        return {
+            "lifecycle_counts": lifecycle,
+            "outcome_event_counts": outcomes,
+            "direction_summary": direction_summary,
+            "provider_health": {
+                "observation_count": len(provider_events),
+                "status_counts": self._count_by(health_statuses),
+                "freshness_observation_count": len(freshness_values),
+                "freshness_seconds_min": min(freshness_values) if freshness_values else None,
+                "freshness_seconds_max": max(freshness_values) if freshness_values else None,
+                "latency_observation_count": len(latency_values),
+                "latency_ms_min": min(latency_values) if latency_values else None,
+                "latency_ms_max": max(latency_values) if latency_values else None,
+                "missing_input_event_count": sum(bool(event.get("missing_inputs_json") not in (None, "", "[]")) for event in provider_events),
+                "invalid_or_stale_count": sum(
+                    event.get("validity_status") in {"STALE", "FAILED", "FAILURE", "INCOMPLETE", "PARTIAL", "UNAVAILABLE", "MISSING"}
+                    for event in provider_events
+                ),
+            },
+            "alert_delivery": {
+                "event_count": len(alert_events),
+                "status_counts": self._count_by(event.get("outcome") for event in alert_events),
+                "failure_count": sum(str(event.get("outcome", "")).upper() in {"FAILED", "FAILURE", "ERROR"} for event in alert_events),
+            },
+            "runtime_health": {
+                "event_count": len(runtime_events),
+                "event_type_counts": self._count_by(event["event_type"] for event in runtime_events),
+                "failure_count": sum(event["event_type"] in {"SILENT_FAILURE"} for event in runtime_events),
+            },
+        }
+
+    def report(self, *, evidence_window: str = "all") -> dict[str, Any]:
+        events = self.store.events()
+        counts = Counter(event["event_type"] for event in events)
+        metrics = self._metric_rows(events)
+        summary = self._deterministic_summary(events)
+        dataset_hashes: dict[str, str] = {}
+        for dataset_id in sorted({event["dataset_id"] for event in events}):
+            dataset_events = [event for event in events if event["dataset_id"] == dataset_id]
+            dataset_hashes[dataset_id] = hashlib.sha256(
+                _json(dataset_events).encode("utf-8")
+            ).hexdigest()
+        evidence_fingerprint = hashlib.sha256(
+            _json(events).encode("utf-8")
+        ).hexdigest()
+        explicit = dict(counts)
+        for name in (*LIFECYCLE_EVENT_TYPES, *OUTCOME_EVENT_TYPES, *HEALTH_EVENT_TYPES, "ALERT_DELIVERY"):
+            explicit.setdefault(name, 0)
+        unavailable = [name for name in (
+            "REJECTED", "MISSED", "NEAR_MISS", "PAPER_OUTCOME", "CONFIRMED_OUTCOME",
+        ) if not counts.get(name)]
+        report = {
+            "report_schema_version": EVIDENCE_SCHEMA_VERSION, "refiner_version": REFINER_VERSION,
+            "proposal_version": "1.0.0", "baseline_version": "UNPINNED",
+            "observation_only": True, "evidence_window": evidence_window,
+            "approved_symbols": sorted(APPROVED_SYMBOLS), "directions": ["LONG", "SHORT"],
+            "dataset_ids": sorted({e["dataset_id"] for e in events}),
+            "dataset_hashes": dataset_hashes, "evidence_fingerprint": evidence_fingerprint,
+            "event_counts": explicit,
+            "deterministic_summary": summary,
+            "event_coverage": {"unavailable_in_source": unavailable}, "metrics": metrics,
+            "freshness_protection": {
+                "stale_after_seconds": self.config.stale_after_seconds,
+                "stale_provider_observations": sum(event.get("validity_status") == "STALE" for event in events),
+                "invalid_provider_observations": sum(event.get("validity_status") in {"STALE", "FAILED", "FAILURE", "INCOMPLETE", "PARTIAL", "UNAVAILABLE", "MISSING"} for event in events),
+            },
+            "insufficient_evidence": not any(
+                row["outcome_sample"] >= self.config.min_sample_size
+                and not row["insufficient_evidence"]
+                for row in metrics
+            ),
+            "profitability_claim": False,
+            "limitations": ["Manual fills are distinct from observed price touches.", "Small samples cannot establish profitability.", "Missing source fields are reported as unavailable, not inferred."],
+        }
+        return report
+
+    def build_proposal(self, report: Mapping[str, Any], *, observed_weakness: str,
+                       proposed_change: str, affected_component: str,
+                       review_date: str, expiry_date: str) -> dict[str, Any]:
+        sample = max(self.config.min_sample_size, 30)
+        return {"bot_name": self.config.bot_name, "refiner_version": REFINER_VERSION,
+                "proposal_version": "1.0.0",
+                "baseline_version": report.get("baseline_version", "UNPINNED"),
+                "evidence_window": report.get("evidence_window", "all"),
+                "dataset_ids": report.get("dataset_ids", []),
+                "dataset_hashes": report.get("dataset_hashes", {}),
+                "evidence_fingerprint": report.get("evidence_fingerprint"),
+                "observed_weakness": observed_weakness,
+                "supporting_metrics": report.get("metrics", []), "proposed_change": proposed_change,
+                "affected_component": affected_component, "expected_impact": "To be measured in a forward observation/paper cohort; no guarantee of improvement.",
+                "required_sample_size": sample,
+                "validation_plan": ["Freeze baseline", "Run forward/out-of-sample observation", "Compare pre-registered metrics", "Human review before any change"],
+                "leakage_checks": ["Use only data available at signal timestamp", "Separate train/evaluation windows", "Exclude post-entry fields from qualification"],
+                "risks": ["Overfitting", "Regime dependence", "Selection bias", "Insufficient data"],
+                "rollback_plan": {"trigger": "Any pre-registered degradation or leakage finding", "action": "Reject proposal and retain current KINGS configuration", "owner": "Human reviewer", "reversible": True},
+                "approval_status": "PENDING_HUMAN", "created_at": utc_now(), "review_date": review_date, "expiry_date": expiry_date}
+
+    def write_reports(self, report: Mapping[str, Any], *, proposal: Mapping[str, Any] | None = None) -> tuple[Path, Path]:
+        directory = Path(self.config.report_dir); directory.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        json_path = directory / f"edge-refiner-{stamp}.json"
+        md_path = directory / f"edge-refiner-{stamp}.md"
+        payload = dict(report)
+        if proposal is not None: payload["proposal"] = dict(proposal)
+        json_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        lines = ["# KINGS Edge Refiner report", "", f"- Refiner version: `{REFINER_VERSION}`", "- Observation-only: `true`", f"- Datasets: {', '.join(report.get('dataset_ids', [])) or 'none'}", "- Profitability claim: `false`", "", "## Evidence", ""]
+        lines += [f"- {key}: {value}" for key, value in report.get("event_counts", {}).items()]
+        lines += ["", "## Interpretation", "", "Insufficient evidence is kept separate from a genuine weakness. No strategy, risk, paper, live, credential, deployment, or execution state is changed.", ""]
+        if report.get("event_coverage", {}).get("unavailable_in_source"):
+            lines += ["Unavailable in source: " + ", ".join(report["event_coverage"]["unavailable_in_source"]) + ".", ""]
+        if proposal is not None:
+            lines += ["## Proposal", "", "Approval status: `PENDING_HUMAN`", "", "```json", json.dumps(proposal, indent=2, sort_keys=True), "```", ""]
+        md_path.write_text("\n".join(lines), encoding="utf-8")
+        return json_path, md_path
+

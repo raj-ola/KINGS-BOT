@@ -74,6 +74,13 @@ Recommended variables:
 - `POST /admin/trades` — register a user-confirmed live trade; requires token.
 - `POST /admin/trades/{trade_id}/events` — append a user-confirmed event; requires token.
 
+The trade registration and event endpoints accept an optional `Idempotency-Key`
+header. Reuse the same key when retrying the same request; reusing it with
+different trade or event data is rejected. A `source_signal_id`, when supplied,
+must refer to a signal with the same symbol and side as the confirmed trade.
+Confirmed closure events require the actual exit price; KINGS does not infer
+fills or realized P&L from a market-price touch.
+
 Example register-live-trade payload:
 
 ```json
