@@ -13,7 +13,8 @@
 - Order-book recovery uses a fresh public WebSocket snapshot because the REST
   book response has no sequence ID.
 - PEIR signal/lifecycle handoff remains optional, authenticated, paper-only,
-  and isolated from exchange execution.
+  and isolated from exchange execution. Startup registration and lifecycle
+  filtering prevent legacy local rows from blocking a fresh PEIR ledger.
 - `/live`, `/ready`, and `/health` distinguish process liveness from recent
   scan readiness and expose feed/order-book health.
 - Optional intelligence-provider failures remain isolated from the core
@@ -42,15 +43,25 @@
 - Loopback KINGS service smoke: `/live`, `/ready`, and `/health` all returned
   HTTP 200; both books synchronized; service stopped cleanly.
 
+## Server verification
+
+- Deployed commit `2d50dd1` to `kings-vcn` as `kings:blofin-peir-2d50dd1`.
+- `portfolio-kings.service` is active and the container is healthy.
+- Server `/live`, `/ready`, and `/health` returned HTTP 200; both BloFin books
+  are `SYNCED`, both feeds are `CONNECTED`, and dropped events are zero at
+  verification time.
+- KINGS health reports PEIR `CONNECTED`, one successful lifecycle publication,
+  and zero current PEIR failures.
+- PEIR metrics confirm execution is disabled and execution requests remain zero.
+- Telegram `getMe` returned `ok=true`; the KINGS ledger contains 1,059 `SENT`
+  notification records. No new Telegram test message was sent.
+
 ## Not complete / not verified
 
-- No deployment was performed.
 - No live or Demo exchange order was placed; KINGS remains manual-execution
   only.
-- PEIR-enabled runtime acceptance was not repeated in this venue migration
-  smoke; PEIR was intentionally disabled.
-- Telegram delivery was not configured, and notification failures observed in
-  the service smoke remain expected until Telegram is configured.
+- A new Telegram test message was not sent during deployment; delivery evidence
+  is the server ledger plus a read-only bot identity check.
 - Forward/out-of-sample strategy calibration remains outstanding.
 
 ## Deployment gate

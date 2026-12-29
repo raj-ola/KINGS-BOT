@@ -71,19 +71,38 @@ Active branch: `codex/kings-blofin-peir-integration-20261229`
   affect the market-data or order-book result.
 - The service stopped gracefully and the smoke was observation-only.
 
+## Server deployment verification
+
+- Deployed to the KINGS server `kings-vcn` from commit `2d50dd1` as image
+  `kings:blofin-peir-2d50dd1`.
+- The pre-deployment image remains available as
+  `kings:rollback-pre-blofin-20261229`; protected environment and unit backups
+  are under `/opt/kings/backups/pre-blofin-20261229-fb4ccb9/`.
+- `portfolio-kings.service` is active and the new container is healthy.
+- Server `/live`, `/ready`, and `/health` returned HTTP 200. Both BloFin books
+  are `SYNCED`, both public/market feeds are `CONNECTED`, and dropped events
+  are zero at verification time.
+- Server KINGS health shows PEIR `CONNECTED`, lifecycle publication success,
+  and zero current PEIR failures. PEIR metrics still show execution disabled
+  with zero execution requests.
+- Telegram `getMe` returned `ok=true` for the configured KINGS bot without
+  exposing the token. The KINGS notification ledger contains 1,059 `SENT`
+  records; no new test message was sent during this deployment.
+
 ## Current status
 
-- BloFin migration is implemented and tested in this clean integration
-  worktree.
-- Not merged into the dirty KINGS worktree.
-- Not deployed.
+- BloFin migration and PEIR handoff hardening are implemented and tested in
+  this clean integration worktree.
+- Deployed from the clean integration branch; the dirty KINGS worktree was not
+  merged, reset, overlaid, or modified.
 - No exchange credentials were loaded by the smoke process, and no order path
   was enabled.
-- PEIR remains paper-only with execution disabled.
+- PEIR remains paper-only with execution disabled; the server metrics show zero
+  execution requests.
 
 ## Next gate
 
-Review and approve this branch, then perform any PEIR-enabled loopback
-acceptance rehearsal with a protected KINGS HMAC secret and a private PEIR
-endpoint. Keep PEIR execution disabled. Deployment remains a separate
-approved step.
+Keep the deployed service in observe/manual-execution mode and monitor the
+first sustained BloFin session. The next portfolio change should remain a
+separate bot integration; do not reintroduce the untouched legacy KINGS
+worktree into this branch.
