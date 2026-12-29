@@ -7,7 +7,7 @@ from .models import SYMBOLS
 
 
 class LocalOrderBook:
-    """Sequence-validated Bybit V5 linear local order book."""
+    """Sequence-validated BloFin linear local order book."""
 
     def __init__(self, symbol, max_buffer=20000):
         if symbol not in SYMBOLS:
@@ -203,7 +203,7 @@ class LocalOrderBook:
             )
 
     def _apply_levels(self, event):
-        if event.get("bybit_type") == "snapshot":
+        if event.get("blofin_type") == "snapshot":
             self.bids.clear()
             self.asks.clear()
 

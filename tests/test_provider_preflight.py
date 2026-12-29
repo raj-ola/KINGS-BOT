@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import scripts.provider_preflight as preflight
 
 
-class FakeBybit:
+class FakeBlofin:
     async def ticker(self, symbol):
         return 12.5
 
@@ -15,21 +15,21 @@ class FakeBybit:
         return None
 
 
-def test_preflight_always_checks_core_bybit_and_optional_disabled(monkeypatch, capsys):
-    monkeypatch.setattr(preflight, "BybitLinearClient", FakeBybit)
+def test_preflight_always_checks_core_blofin_and_optional_disabled(monkeypatch, capsys):
+    monkeypatch.setattr(preflight, "BlofinFuturesClient", FakeBlofin)
     monkeypatch.setattr(preflight, "SYMBOLS", ("NEARUSDT",))
     monkeypatch.setattr(preflight.settings, "blockmetric_enabled", False)
     monkeypatch.setattr(preflight.settings, "bingx_enabled", False)
     result = asyncio.run(preflight.main())
     output = capsys.readouterr().out
     assert result == 0
-    assert '"bybit:NEARUSDT"' in output
+    assert '"blofin:NEARUSDT"' in output
     assert '"status": "PASS"' in output
     assert '"telegram_test": "NOT_REQUESTED"' in output
 
 
 def test_preflight_sends_telegram_only_when_explicitly_requested(monkeypatch, capsys):
-    monkeypatch.setattr(preflight, "BybitLinearClient", FakeBybit)
+    monkeypatch.setattr(preflight, "BlofinFuturesClient", FakeBlofin)
     monkeypatch.setattr(preflight, "SYMBOLS", ("NEARUSDT",))
     monkeypatch.setattr(preflight.settings, "blockmetric_enabled", False)
     monkeypatch.setattr(preflight.settings, "bingx_enabled", False)

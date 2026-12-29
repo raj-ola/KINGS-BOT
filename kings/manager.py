@@ -6,7 +6,7 @@ import math
 import time
 
 from .models import SYMBOLS, utc_now
-from .market_data import BybitLinearClient
+from .market_data import BlofinFuturesClient
 from .strategy import analyze, analyze_swing, ema
 from .storage import Store
 from .notifications import notify
@@ -136,7 +136,7 @@ def _liquidation_context_score(side, liquidation_context, minimum_total_usd=1000
 
 class KingsManager:
     def __init__(self):
-        self.client = BybitLinearClient()
+        self.client = BlofinFuturesClient()
         self.store = Store()
         self.last_scan = None
         self.last_scan_status = None
@@ -186,7 +186,7 @@ class KingsManager:
             "last_event_delay_ms": state.get("last_event_delay_ms"),
             "events_processed": state.get("events_processed", 0),
             "notification_failures": state.get("notification_failures", 0),
-            "note": "Observed mark-price events; exchange execution is not confirmed by this monitor.",
+            "note": "Observed exchange-price events; exchange execution is not confirmed by this monitor.",
         }
 
     def peir_health(self):
@@ -364,14 +364,14 @@ class KingsManager:
             log.warning("PEIR lifecycle publication failed: %s", type(exc).__name__)
 
     async def _on_market_event(self, event):
-        """Observe live trade/mark prices; touches never imply an executed order."""
+        """Observe live exchange prices; touches never imply an executed order."""
         payload = event.get("payload") if isinstance(event, dict) else None
         if not isinstance(payload, dict):
             return
         event_type = payload.get("e")
-        # Mark price stream is one update per second. Avoid querying SQLite on
+        # The normalized price stream is bounded. Avoid querying SQLite on
         # every aggTrade tick, which can be dozens per second per symbol.
-        if event_type != "markPriceUpdate":
+        if event_type not in {"priceUpdate", "markPriceUpdate"}:
             return
         raw_price = payload.get("p")
         try:
@@ -994,7 +994,7 @@ class KingsManager:
                 "role": "CONTEXT_ONLY_4H_REMAINS_SETUP_TIMEFRAME"}
 
     async def _external_market_context(self, symbol, _legacy_snapshot=None):
-        """Collect optional read-only context; never suppress the core Bybit scan."""
+        """Collect optional read-only context; never suppress the core BloFin scan."""
         result = {
             "symbol": symbol,
             "sources": {},

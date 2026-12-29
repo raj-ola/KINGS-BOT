@@ -6,11 +6,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     kings_mode: str = "observe"
-    bybit_base_url: str = "https://api.bybit.com"
-    bybit_ws_url: str = "wss://stream.bybit.com/v5/public/linear"
-    bybit_demo_api_url: str = "https://api-demo.bybit.com"
-    bybit_demo_credentials_file: str = ""
-    bybit_demo_account_type: str = "UNIFIED"
+    blofin_rest_base_url: str = "https://demo-trading-openapi.blofin.com"
+    blofin_ws_url: str = "wss://demo-trading-openapi.blofin.com/ws/public"
     scan_interval_seconds: int = Field(default=3600, ge=300)
     kings_db_path: str = "/data/kings.sqlite3"
     kings_api_token: str = ""

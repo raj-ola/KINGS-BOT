@@ -3,30 +3,30 @@ import json
 
 import pytest
 
-from kings.bybit_streams import BybitStreamClient
-import kings.bybit_streams as bybit_streams_module
+from kings.blofin_streams import BlofinStreamClient
+import kings.blofin_streams as blofin_streams_module
 
 
 def test_public_route_subscribes_to_allowed_order_books_only():
-    client = BybitStreamClient()
-    assert client._url("public") == "wss://stream.bybit.com/v5/public/linear"
+    client = BlofinStreamClient()
+    assert client._url("public") == "wss://demo-trading-openapi.blofin.com/ws/public"
     assert client._topics("public") == [
-        "orderbook.200.NEARUSDT",
-        "orderbook.200.AAVEUSDT",
+        {"channel": "books", "instId": "NEAR-USDT"},
+        {"channel": "books", "instId": "AAVE-USDT"},
     ]
 
 
 def test_market_route_subscribes_to_allowed_tickers_only():
-    client = BybitStreamClient()
-    assert client._url("market") == "wss://stream.bybit.com/v5/public/linear"
+    client = BlofinStreamClient()
+    assert client._url("market") == "wss://demo-trading-openapi.blofin.com/ws/public"
     assert client._topics("market") == [
-        "tickers.NEARUSDT",
-        "tickers.AAVEUSDT",
+        {"channel": "tickers", "instId": "NEAR-USDT"},
+        {"channel": "tickers", "instId": "AAVE-USDT"},
     ]
 
 
 def test_rejects_unknown_route():
-    client = BybitStreamClient()
+    client = BlofinStreamClient()
 
     with pytest.raises(ValueError):
         client._url("private")
@@ -34,64 +34,60 @@ def test_rejects_unknown_route():
 
 def test_publish_normalizes_orderbook_snapshot_for_local_sequence_validation():
     async def run():
-        client = BybitStreamClient()
+        client = BlofinStreamClient()
         message = {
-            "topic": "orderbook.200.NEARUSDT",
-            "type": "snapshot",
-            "ts": 1700000000000,
+            "arg": {"channel": "books", "instId": "NEAR-USDT"},
+            "action": "snapshot",
             "data": {
-                "s": "NEARUSDT",
-                "u": 12345,
-                "b": [["5.25", "100"]],
-                "a": [["5.26", "120"]],
+                "seqId": "12345",
+                "prevSeqId": "0",
+                "ts": "1700000000000",
+                "bids": [["5.25", "100"]],
+                "asks": [["5.26", "120"]],
             },
         }
 
         await client._publish("public", message)
         event = await client.get_event()
 
-        assert event["provider"] == "BYBIT"
+        assert event["provider"] == "BLOFIN"
         assert event["symbol"] == "NEARUSDT"
+        assert event["stream"] == "books.NEAR-USDT"
         assert event["event_type"] == "depthUpdate"
         assert event["payload"]["U"] == 0
         assert event["payload"]["u"] == 12345
         assert event["payload"]["pu"] == 0
+        assert event["payload"]["blofin_type"] == "snapshot"
 
     asyncio.run(run())
 
 
-def test_publish_normalizes_orderbook_delta_and_mark_price():
+def test_publish_normalizes_orderbook_delta_and_last_price():
     async def run():
-        client = BybitStreamClient()
+        client = BlofinStreamClient()
         client.orderbook_update_ids["AAVEUSDT"] = 199
         await client._publish("public", {
-            "topic": "orderbook.200.AAVEUSDT",
-            "type": "delta",
-            "ts": 1700000000001,
+            "arg": {"channel": "books", "instId": "AAVE-USDT"},
+            "action": "update",
             "data": {
-                "s": "AAVEUSDT",
-                "u": 200,
-                "b": [["100", "2"]],
-                "a": [],
+                "seqId": "200",
+                "prevSeqId": "199",
+                "ts": "1700000000001",
+                "bids": [["100", "2"]],
+                "asks": [],
             },
         })
         await client._publish("market", {
-            "topic": "tickers.AAVEUSDT",
-            "type": "snapshot",
-            "ts": 1700000000002,
-            "data": {
-                "symbol": "AAVEUSDT",
-                "markPrice": "101.25",
-                "lastPrice": "101.20",
-            },
+            "arg": {"channel": "tickers", "instId": "AAVE-USDT"},
+            "data": [{"instId": "AAVE-USDT", "last": "101.25", "ts": "1700000000002"}],
         })
 
         depth = await client.get_event()
         ticker = await client.get_event()
-        assert depth["payload"]["U"] == 200
+        assert depth["payload"]["U"] == 199
         assert depth["payload"]["u"] == 200
         assert depth["payload"]["pu"] == 199
-        assert ticker["event_type"] == "markPriceUpdate"
+        assert ticker["event_type"] == "priceUpdate"
         assert ticker["payload"]["p"] == "101.25"
         assert ticker["payload"]["E"] == 1700000000002
 
@@ -100,14 +96,10 @@ def test_publish_normalizes_orderbook_delta_and_mark_price():
 
 def test_publish_rejects_symbols_outside_allowlist():
     async def run():
-        client = BybitStreamClient()
+        client = BlofinStreamClient()
         await client._publish("market", {
-            "topic": "tickers.BTCUSDT",
-            "type": "snapshot",
-            "data": {
-                "symbol": "BTCUSDT",
-                "markPrice": "50000",
-            },
+            "arg": {"channel": "tickers", "instId": "BTC-USDT"},
+            "data": [{"instId": "BTC-USDT", "last": "50000"}],
         })
         assert client.queue.empty()
 
@@ -116,16 +108,12 @@ def test_publish_rejects_symbols_outside_allowlist():
 
 def test_queue_overflow_is_reported():
     async def run():
-        client = BybitStreamClient()
+        client = BlofinStreamClient()
         client.queue = asyncio.Queue(maxsize=1)
 
         message = {
-            "topic": "tickers.NEARUSDT",
-            "type": "snapshot",
-            "data": {
-                "symbol": "NEARUSDT",
-                "markPrice": "5.25",
-            },
+            "arg": {"channel": "tickers", "instId": "NEAR-USDT"},
+            "data": [{"instId": "NEAR-USDT", "last": "5.25"}],
         }
 
         await client._publish("market", message)
@@ -139,7 +127,7 @@ def test_queue_overflow_is_reported():
 
 
 def test_health_reports_feed_state():
-    client = BybitStreamClient()
+    client = BlofinStreamClient()
     health = client.health()
 
     assert health["running"] is False
@@ -188,53 +176,37 @@ def test_public_stream_reconnects_after_connection_drop(monkeypatch):
                 )
             )
 
-        monkeypatch.setattr(
-            bybit_streams_module,
-            "connect",
-            fake_connect,
-        )
-        monkeypatch.setattr(
-            bybit_streams_module,
-            "RECONNECT_MIN_SECONDS",
-            0.001,
-        )
+        monkeypatch.setattr(blofin_streams_module, "connect", fake_connect)
+        monkeypatch.setattr(blofin_streams_module, "RECONNECT_MIN_SECONDS", 0.001)
 
-        client = BybitStreamClient()
+        client = BlofinStreamClient()
         client.running = True
-
-        task = asyncio.create_task(
-            client._connection_loop("public")
-        )
+        task = asyncio.create_task(client._connection_loop("public"))
 
         try:
             deadline = asyncio.get_running_loop().time() + 2
-
             while not (
                 len(calls) >= 2
                 and client.connection_state["public"] == "CONNECTED"
             ):
                 if task.done():
                     await task
-
                 if asyncio.get_running_loop().time() >= deadline:
                     raise AssertionError(
                         "Public stream did not reconnect within two seconds."
                     )
-
                 await asyncio.sleep(0.005)
 
             assert len(calls) == 2
             assert client.reconnect_counts["public"] == 1
-            assert client.connection_state["public"] == "CONNECTED"
-            assert all(url == "wss://stream.bybit.com/v5/public/linear" for url in calls)
+            assert all(url == "wss://demo-trading-openapi.blofin.com/ws/public" for url in calls)
             assert subscriptions[0] == {
                 "op": "subscribe",
                 "args": [
-                    "orderbook.200.NEARUSDT",
-                    "orderbook.200.AAVEUSDT",
+                    {"channel": "books", "instId": "NEAR-USDT"},
+                    {"channel": "books", "instId": "AAVE-USDT"},
                 ],
             }
-
         finally:
             client.running = False
             task.cancel()

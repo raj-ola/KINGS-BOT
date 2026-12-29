@@ -20,7 +20,7 @@ from kings.integrations.providers import (
     BlockmetricClient, BingXSwapClient, normalize_blockmetric_summary,
 )
 from kings.manager import _funding_context_score
-from kings.market_data import BybitLinearClient
+from kings.market_data import BlofinFuturesClient
 from kings.models import SYMBOLS
 from kings.notifications import notify
 
@@ -30,24 +30,24 @@ async def main(*, telegram_test: bool = False) -> int:
     results = {}
     failures = []
     try:
-        # Bybit public REST is the required core market-data dependency.
-        bybit = BybitLinearClient()
-        clients.append(bybit)
+        # BloFin public REST is the required core market-data dependency.
+        blofin = BlofinFuturesClient()
+        clients.append(blofin)
         for symbol in SYMBOLS:
             try:
                 price, candles = await asyncio.gather(
-                    bybit.ticker(symbol), bybit.candles_4h(symbol)
+                    blofin.ticker(symbol), blofin.candles_4h(symbol)
                 )
                 if not math.isfinite(float(price)) or float(price) <= 0 or len(candles) < 30:
                     raise ValueError("invalid price or insufficient completed 4H candles")
-                results[f"bybit:{symbol}"] = {
+                results[f"blofin:{symbol}"] = {
                     "status": "PASS", "price": float(price),
                     "completed_4h_candles": len(candles),
                     "last_completed_close_time": candles[-1].close_time,
                 }
             except Exception as exc:
-                results[f"bybit:{symbol}"] = f"FAIL: {type(exc).__name__}"
-                failures.append(f"bybit:{symbol}")
+                results[f"blofin:{symbol}"] = f"FAIL: {type(exc).__name__}"
+                failures.append(f"blofin:{symbol}")
         if settings.blockmetric_enabled:
             if not settings.blockmetric_api_key and not settings.blockmetric_allow_keyless:
                 results["blockmetric"] = "FAIL: enabled but no key/keyless opt-in configured"

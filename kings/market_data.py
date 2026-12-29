@@ -18,16 +18,26 @@ REST_RETRY_BASE_SECONDS = 0.5
 REST_RETRY_MAX_SECONDS = 4.0
 DAY_MS = 24 * 60 * 60 * 1000
 
+INSTRUMENTS = {
+    "NEARUSDT": "NEAR-USDT",
+    "AAVEUSDT": "AAVE-USDT",
+}
 
-class BybitLinearClient:
-    """Public-only Bybit V5 linear market-data client.
 
-    This client has no account, order, position, or withdrawal endpoints.
-    It is intentionally limited to the KINGS symbol allowlist.
+class BlofinFuturesClient:
+    """Public-only BloFin USDT-margined futures market-data client.
+
+    This client has no account, order, position, or withdrawal endpoints. It
+    is intentionally limited to the KINGS symbol allowlist. BloFin's public
+    REST order-book response has no sequence ID, so synchronized local books
+    use the BloFin WebSocket snapshot/delta stream instead of this REST
+    fallback.
     """
 
+    supports_sequenced_snapshots = False
+
     def __init__(self, client=None):
-        self.base = settings.bybit_base_url.rstrip("/")
+        self.base = settings.blofin_rest_base_url.rstrip("/")
         self.client = client or httpx.AsyncClient(
             timeout=15.0,
             headers={"User-Agent": "KINGS-V1/1.0"},
@@ -45,7 +55,7 @@ class BybitLinearClient:
             except httpx.TransportError as exc:
                 if attempt >= REST_MAX_ATTEMPTS:
                     log.error(
-                        "Bybit REST request exhausted %s attempts: %s",
+                        "BloFin REST request exhausted %s attempts: %s",
                         REST_MAX_ATTEMPTS,
                         type(exc).__name__,
                     )
@@ -58,7 +68,7 @@ class BybitLinearClient:
                 delay = random.uniform(delay * 0.5, delay)
 
                 log.warning(
-                    "Bybit REST transport failure (%s, attempt %s/%s); "
+                    "BloFin REST transport failure (%s, attempt %s/%s); "
                     "retrying in %.2fs.",
                     type(exc).__name__,
                     attempt,
@@ -76,129 +86,126 @@ class BybitLinearClient:
         try:
             body = response.json()
         except ValueError as exc:
-            raise ValueError("Bybit response is not valid JSON.") from exc
+            raise ValueError("BloFin response is not valid JSON.") from exc
 
-        if not isinstance(body, dict) or body.get("retCode") != 0:
-            code = body.get("retCode") if isinstance(body, dict) else None
-            message = body.get("retMsg") if isinstance(body, dict) else None
-            raise ValueError(f"Bybit API error: {code} {message}")
+        if not isinstance(body, dict) or str(body.get("code")) != "0":
+            code = body.get("code") if isinstance(body, dict) else None
+            message = body.get("msg") if isinstance(body, dict) else None
+            raise ValueError(f"BloFin API error: {code} {message}")
 
-        result = body.get("result")
-        if not isinstance(result, dict):
-            raise ValueError("Bybit response is missing its result object.")
+        data = body.get("data")
+        if not isinstance(data, list):
+            raise ValueError("BloFin response is missing its data array.")
 
-        return result
+        return data
+
+    @classmethod
+    def instrument_id(cls, symbol: str) -> str:
+        cls._check_symbol(symbol)
+        return INSTRUMENTS[symbol]
 
     async def ticker(self, symbol: str) -> float:
-        self._check_symbol(symbol)
+        instrument = self.instrument_id(symbol)
         response = await self._get(
-            f"{self.base}/v5/market/tickers",
-            params={"category": "linear", "symbol": symbol},
+            f"{self.base}/api/v1/market/tickers",
+            params={"instId": instrument},
         )
-        result = self._result(response)
-        rows = result.get("list")
-        if not isinstance(rows, list) or not rows:
-            raise ValueError("Bybit ticker response has no rows.")
+        rows = self._result(response)
+        if not rows:
+            raise ValueError("BloFin ticker response has no rows.")
 
         row = rows[0]
-        if not isinstance(row, dict) or row.get("symbol") != symbol:
-            raise ValueError("Bybit ticker response symbol mismatch.")
+        if not isinstance(row, dict) or row.get("instId") != instrument:
+            raise ValueError("BloFin ticker response instrument mismatch.")
 
         try:
-            price = float(row["lastPrice"])
+            price = float(row["last"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("Bybit ticker response has an invalid last price.") from exc
+            raise ValueError("BloFin ticker response has an invalid last price.") from exc
 
         if not math.isfinite(price) or price <= 0:
-            raise ValueError("Bybit ticker response has a non-positive last price.")
+            raise ValueError("BloFin ticker response has a non-positive last price.")
 
         return price
 
-    async def depth_snapshot(self, symbol: str, limit: int = 200) -> dict:
-        """Fetch a Bybit V5 linear order-book snapshot for local synchronisation."""
-        self._check_symbol(symbol)
+    async def depth_snapshot(self, symbol: str, limit: int = 100) -> dict:
+        """Fetch a read-only REST depth snapshot for diagnostics.
 
-        if limit not in (1, 50, 200, 1000):
-            raise ValueError("Unsupported Bybit depth snapshot limit.")
+        BloFin does not return a sequence ID from this endpoint. The order
+        book controller therefore synchronizes from the WebSocket `books`
+        snapshot, which is sequence-aware.
+        """
+        instrument = self.instrument_id(symbol)
+
+        if not 1 <= limit <= 100:
+            raise ValueError("BloFin depth snapshot size must be between 1 and 100.")
 
         response = await self._get(
-            f"{self.base}/v5/market/orderbook",
-            params={"category": "linear", "symbol": symbol, "limit": limit},
+            f"{self.base}/api/v1/market/books",
+            params={"instId": instrument, "size": limit},
         )
-        result = self._result(response)
+        rows = self._result(response)
+        if not rows or not isinstance(rows[0], dict):
+            raise ValueError("BloFin order-book response has no snapshot.")
+
+        row = rows[0]
+        if row.get("instId", instrument) != instrument:
+            raise ValueError("BloFin order-book response instrument mismatch.")
+
+        bids = row.get("bids")
+        asks = row.get("asks")
+        if not isinstance(bids, list) or not isinstance(asks, list):
+            raise ValueError("BloFin order-book response is missing bids or asks.")
 
         try:
-            update_id = int(result["u"])
+            timestamp = int(row["ts"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("Invalid Bybit order-book update ID.") from exc
-
-        bids = result.get("b")
-        asks = result.get("a")
-        if not isinstance(bids, list) or not isinstance(asks, list):
-            raise ValueError("Bybit order-book response is missing bids or asks.")
+            raise ValueError("Invalid BloFin order-book timestamp.") from exc
 
         return {
-            "lastUpdateId": update_id,
+            "lastUpdateId": None,
             "bids": bids,
             "asks": asks,
+            "timestamp": timestamp,
         }
 
     async def candles_4h(self, symbol: str, limit: int = 180) -> list[Candle]:
         self._check_symbol(symbol)
-        rows = await self._kline_rows(symbol, interval="240", limit=limit)
+        rows = await self._kline_rows(symbol, bar="4H", limit=limit)
         return self._completed_candles(rows, interval="4h")
 
     async def candles_interval(self, symbol: str, interval: str, limit: int = 120) -> list[Candle]:
-        """Fetch completed candles for approved higher/lower context intervals.
-
-        Bybit V5 has daily candles but no native 3-day interval. KINGS's
-        approved 3D context is therefore assembled from three complete UTC
-        daily candles without changing the strategy's requested timeframes.
-        """
+        """Fetch completed BloFin candles for approved context intervals."""
         self._check_symbol(symbol)
-        allowed = {"1h", "1d", "3d", "1w", "1M"}
-        if interval not in allowed:
+        bars = {
+            "1h": "1H",
+            "1d": "1D",
+            "3d": "3D",
+            "1w": "1W",
+            "1M": "1M",
+        }
+        if interval not in bars:
             raise ValueError("Unsupported KINGS context timeframe.")
-        if not 30 <= limit <= 500:
-            raise ValueError("Context candle limit must be between 30 and 500.")
+        if not 30 <= limit <= 1440:
+            raise ValueError("Context candle limit must be between 30 and 1440.")
 
-        if interval == "3d":
-            rows = await self._kline_rows(
-                symbol,
-                interval="D",
-                limit=min(1000, limit * 3 + 3),
-            )
-            daily = self._completed_candles(rows, interval="1d")
-            return self._aggregate_three_day_candles(daily, limit=limit)
-
-        bybit_interval = {
-            "1h": "60",
-            "1d": "D",
-            "1w": "W",
-            "1M": "M",
-        }[interval]
         rows = await self._kline_rows(
             symbol,
-            interval=bybit_interval,
+            bar=bars[interval],
             limit=limit,
         )
         return self._completed_candles(rows, interval=interval)
 
-    async def _kline_rows(self, symbol: str, *, interval: str, limit: int):
+    async def _kline_rows(self, symbol: str, *, bar: str, limit: int):
         response = await self._get(
-            f"{self.base}/v5/market/kline",
+            f"{self.base}/api/v1/market/candles",
             params={
-                "category": "linear",
-                "symbol": symbol,
-                "interval": interval,
+                "instId": self.instrument_id(symbol),
+                "bar": bar,
                 "limit": limit,
             },
         )
-        result = self._result(response)
-        rows = result.get("list")
-        if not isinstance(rows, list):
-            raise ValueError("Bybit kline response has no list.")
-        return rows
+        return self._result(response)
 
     @classmethod
     def _completed_candles(cls, rows, *, interval: str) -> list[Candle]:
@@ -206,32 +213,50 @@ class BybitLinearClient:
         candles = []
         for row in rows:
             candle = cls._parse_kline_row(row, interval=interval)
-            if candle.close_time < now_ms:
+            confirmation = (
+                row[8] if len(row) > 8
+                else row[5] if len(row) > 5
+                else None
+            )
+            if str(confirmation) == "1":
+                candles.append(candle)
+            elif confirmation is None and candle.close_time < now_ms:
                 candles.append(candle)
         return sorted(candles, key=lambda candle: candle.open_time)
 
     @classmethod
     def _parse_kline_row(cls, row, *, interval: str) -> Candle:
-        if not isinstance(row, (list, tuple)) or len(row) < 6:
-            raise ValueError("Bybit kline row is malformed.")
+        if not isinstance(row, (list, tuple)) or len(row) < 5:
+            raise ValueError("BloFin candle row is malformed.")
 
         try:
             open_time = int(row[0])
-            values = [float(row[index]) for index in range(1, 6)]
+            values = [float(row[index]) for index in range(1, 5)]
         except (TypeError, ValueError) as exc:
-            raise ValueError("Bybit kline row contains invalid numeric values.") from exc
+            raise ValueError("BloFin candle row contains invalid numeric values.") from exc
 
         if open_time < 0 or any(not math.isfinite(value) for value in values):
-            raise ValueError("Bybit kline row contains non-finite values.")
+            raise ValueError("BloFin candle row contains non-finite values.")
 
         close_time = cls._close_time(open_time, interval)
+        # BloFin currently returns OHLC, volume fields and confirm in the
+        # nine-column response. Keep a compatibility fallback for the shorter
+        # documented OHLC+confirm shape without treating confirm as volume.
+        volume = 0.0
+        if len(row) > 8:
+            try:
+                volume = float(row[5])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("BloFin candle row contains invalid volume.") from exc
+            if not math.isfinite(volume) or volume < 0:
+                raise ValueError("BloFin candle row contains invalid volume.")
         return Candle(
             open_time,
             values[0],
             values[1],
             values[2],
             values[3],
-            values[4],
+            volume,
             close_time,
         )
 
@@ -260,32 +285,6 @@ class BybitLinearClient:
             return calendar.timegm(next_start.utctimetuple()) * 1000 - 1
 
         raise ValueError(f"Unsupported candle interval: {interval}")
-
-    @classmethod
-    def _aggregate_three_day_candles(cls, daily: list[Candle], *, limit: int) -> list[Candle]:
-        groups = {}
-        for candle in daily:
-            day_start = candle.open_time - candle.open_time % DAY_MS
-            bucket_start = day_start - ((day_start // DAY_MS) % 3) * DAY_MS
-            groups.setdefault(bucket_start, []).append(candle)
-
-        result = []
-        for bucket_start in sorted(groups):
-            rows = sorted(groups[bucket_start], key=lambda candle: candle.open_time)
-            expected = [bucket_start + offset * DAY_MS for offset in range(3)]
-            if [row.open_time for row in rows] != expected:
-                continue
-            result.append(Candle(
-                bucket_start,
-                rows[0].open,
-                max(row.high for row in rows),
-                min(row.low for row in rows),
-                rows[-1].close,
-                sum(row.volume for row in rows),
-                bucket_start + 3 * DAY_MS - 1,
-            ))
-
-        return result[-limit:]
 
     @staticmethod
     def _check_symbol(symbol: str):

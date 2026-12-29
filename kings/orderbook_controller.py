@@ -3,14 +3,14 @@ import asyncio
 import logging
 import time
 
-from .bybit_streams import BybitStreamClient
-from .market_data import BybitLinearClient
+from .blofin_streams import BlofinStreamClient
+from .market_data import BlofinFuturesClient
 from .models import SYMBOLS
 from .orderbook import OrderBookManager
 
 log = logging.getLogger("kings.orderbook_controller")
 
-SNAPSHOT_LIMIT = 200
+SNAPSHOT_LIMIT = 100
 STALE_AFTER_SECONDS = 5
 RESYNC_DELAY_SECONDS = 1
 MAX_RESYNC_ATTEMPTS = 5
@@ -22,7 +22,7 @@ STARTUP_SYNC_POLL_SECONDS = 0.1
 
 
 class OrderBookController:
-    """Coordinates Bybit depth streams and synchronised local books.
+    """Coordinates BloFin depth streams and synchronised local books.
 
     This controller is observation-only. It cannot place or manage orders.
     """
@@ -36,8 +36,8 @@ class OrderBookController:
         startup_sync_timeout=STARTUP_SYNC_TIMEOUT_SECONDS,
         on_market_event=None,
     ):
-        self.stream = stream_client or BybitStreamClient()
-        self.market = market_client or BybitLinearClient()
+        self.stream = stream_client or BlofinStreamClient()
+        self.market = market_client or BlofinFuturesClient()
         self.books = book_manager or OrderBookManager()
         self.on_market_event = on_market_event
 
@@ -81,8 +81,9 @@ class OrderBookController:
                 name="kings-orderbook-stale-monitor",
             )
 
-            for symbol in SYMBOLS:
-                self._schedule_resync(symbol)
+            if getattr(self.market, "supports_sequenced_snapshots", True):
+                for symbol in SYMBOLS:
+                    self._schedule_resync(symbol)
 
             await self._wait_for_initial_sync()
 
@@ -164,10 +165,10 @@ class OrderBookController:
                     timeout=1,
                 )
 
-                if event.get("provider") != "BYBIT":
+                if event.get("provider") != "BLOFIN":
                     continue
 
-                if not event.get("stream", "").startswith("orderbook."):
+                if not event.get("stream", "").startswith("books."):
                     callback = self.on_market_event
                     if callback is not None:
                         try:
@@ -190,7 +191,7 @@ class OrderBookController:
 
                 book = self.books.get(symbol)
 
-                if payload.get("bybit_type") == "snapshot":
+                if payload.get("blofin_type") == "snapshot":
                     try:
                         accepted = book.load_stream_snapshot(payload)
                     except Exception as exc:
@@ -297,6 +298,45 @@ class OrderBookController:
     async def _resynchronise(self, symbol):
         book = self.books.get(symbol)
 
+        if not getattr(self.market, "supports_sequenced_snapshots", True):
+            # BloFin REST books have no sequence ID. A REST snapshot cannot be
+            # safely bridged into the WebSocket delta stream, so resync by
+            # reconnecting the public feed and waiting for its authoritative
+            # 200-level snapshot instead.
+            while self.running:
+                self.snapshot_attempts[symbol] += 1
+                try:
+                    resync = getattr(self.stream, "resync", None)
+                    if not callable(resync):
+                        raise RuntimeError("BloFin stream does not support resync.")
+
+                    await resync(symbol)
+                    deadline = time.monotonic() + STARTUP_SYNC_TIMEOUT_SECONDS
+                    while self.running and time.monotonic() < deadline:
+                        if book.state == "SYNCED":
+                            self.last_snapshot_at[symbol] = time.time()
+                            self.last_error[symbol] = None
+                            return
+                        await asyncio.sleep(STARTUP_SYNC_POLL_SECONDS)
+
+                    self.last_error[symbol] = (
+                        "BloFin WebSocket snapshot did not arrive before the "
+                        "resynchronisation timeout."
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.last_error[symbol] = f"{type(exc).__name__}: {exc}"
+                    log.debug(
+                        "BloFin order-book resync failed for %s: %s",
+                        symbol,
+                        exc,
+                    )
+
+                if self.running:
+                    await asyncio.sleep(RESYNC_RETRY_DELAY_SECONDS)
+            return
+
         # Keep retrying while the controller is running. A failed cycle must
         # not depend on another incoming depth event to trigger recovery.
         while self.running:
@@ -319,7 +359,7 @@ class OrderBookController:
                     if not self.running:
                         return
 
-                    # A Bybit WebSocket snapshot is authoritative and may
+                    # A BloFin WebSocket snapshot is authoritative and may
                     # arrive while the REST fallback is in flight. Preserve
                     # that newer synchronized state instead of replacing it
                     # with an older REST snapshot.

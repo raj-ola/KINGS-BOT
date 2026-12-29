@@ -138,21 +138,21 @@ def test_usdm_futures_snapshot_bridge_rejects_nonoverlap_even_when_pu_matches():
     assert book.last_update_id == 100
 
 
-def test_bybit_stream_snapshot_replaces_existing_levels():
+def test_blofin_stream_snapshot_replaces_existing_levels():
     book = LocalOrderBook("NEARUSDT")
     first = {
         "s": "NEARUSDT",
         "u": 200,
         "b": [["100", "5"], ["99", "3"]],
         "a": [["101", "4"]],
-        "bybit_type": "snapshot",
+        "blofin_type": "snapshot",
     }
     second = {
         "s": "NEARUSDT",
         "u": 201,
         "b": [["100", "6"]],
         "a": [["101", "2"]],
-        "bybit_type": "snapshot",
+        "blofin_type": "snapshot",
     }
 
     assert book.load_stream_snapshot(first)
