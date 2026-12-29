@@ -201,6 +201,7 @@ async def health(response: Response):
         "readiness": readiness,
         "orderbook": manager.orderbook_health(),
         "market_monitor": manager.market_monitor_health(),
+        "peir": manager.peir_health(),
     }
 
 

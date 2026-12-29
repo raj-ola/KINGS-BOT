@@ -7,7 +7,7 @@ from .models import SYMBOLS
 
 
 class LocalOrderBook:
-    """Sequence-validated Binance USD-M Futures local order book."""
+    """Sequence-validated Bybit V5 linear local order book."""
 
     def __init__(self, symbol, max_buffer=20000):
         if symbol not in SYMBOLS:
@@ -67,6 +67,34 @@ class LocalOrderBook:
         self.last_update_time = None
         self.invalid_reason = None
         self.state = "SYNCING"
+
+    def load_stream_snapshot(self, event):
+        """Load an authoritative provider snapshot without merging stale levels."""
+        if not isinstance(event, dict) or event.get("s") != self.symbol:
+            raise ValueError("Provider snapshot symbol mismatch.")
+
+        update_id = event.get("u")
+        if not isinstance(update_id, int) or isinstance(update_id, bool) or update_id < 0:
+            raise ValueError("Invalid provider snapshot update ID.")
+
+        bids = self._levels(event.get("b"), "bid")
+        asks = self._levels(event.get("a"), "ask")
+
+        self.bids = bids
+        self.asks = asks
+        self.last_update_id = update_id
+        self.buffer.clear()
+        self.invalid_reason = None
+
+        try:
+            self._validate_uncrossed()
+        except ValueError as exc:
+            self.invalidate(f"Provider snapshot rejected: {exc}")
+            return False
+
+        self.last_update_time = time.monotonic()
+        self.state = "SYNCED"
+        return True
 
     def buffer_event(self, event):
         if self.state == "INVALID":
@@ -175,6 +203,10 @@ class LocalOrderBook:
             )
 
     def _apply_levels(self, event):
+        if event.get("bybit_type") == "snapshot":
+            self.bids.clear()
+            self.asks.clear()
+
         for side_name, levels in (("b", self.bids), ("a", self.asks)):
             updates = event.get(side_name)
 

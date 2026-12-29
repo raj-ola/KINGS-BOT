@@ -3,14 +3,14 @@ import asyncio
 import logging
 import time
 
-from .binance_streams import BinanceStreamClient
-from .market_data import BinanceFuturesClient
+from .bybit_streams import BybitStreamClient
+from .market_data import BybitLinearClient
 from .models import SYMBOLS
 from .orderbook import OrderBookManager
 
 log = logging.getLogger("kings.orderbook_controller")
 
-SNAPSHOT_LIMIT = 1000
+SNAPSHOT_LIMIT = 200
 STALE_AFTER_SECONDS = 5
 RESYNC_DELAY_SECONDS = 1
 MAX_RESYNC_ATTEMPTS = 5
@@ -22,7 +22,7 @@ STARTUP_SYNC_POLL_SECONDS = 0.1
 
 
 class OrderBookController:
-    """Coordinates Binance depth streams and synchronised local books.
+    """Coordinates Bybit depth streams and synchronised local books.
 
     This controller is observation-only. It cannot place or manage orders.
     """
@@ -36,8 +36,8 @@ class OrderBookController:
         startup_sync_timeout=STARTUP_SYNC_TIMEOUT_SECONDS,
         on_market_event=None,
     ):
-        self.stream = stream_client or BinanceStreamClient()
-        self.market = market_client or BinanceFuturesClient()
+        self.stream = stream_client or BybitStreamClient()
+        self.market = market_client or BybitLinearClient()
         self.books = book_manager or OrderBookManager()
         self.on_market_event = on_market_event
 
@@ -164,10 +164,10 @@ class OrderBookController:
                     timeout=1,
                 )
 
-                if event.get("provider") != "BINANCE":
+                if event.get("provider") != "BYBIT":
                     continue
 
-                if event.get("stream", "").find("@depth") < 0:
+                if not event.get("stream", "").startswith("orderbook."):
                     callback = self.on_market_event
                     if callback is not None:
                         try:
@@ -189,6 +189,27 @@ class OrderBookController:
                     continue
 
                 book = self.books.get(symbol)
+
+                if payload.get("bybit_type") == "snapshot":
+                    try:
+                        accepted = book.load_stream_snapshot(payload)
+                    except Exception as exc:
+                        accepted = False
+                        self.last_error[symbol] = (
+                            f"{type(exc).__name__}: {exc}"
+                        )
+
+                    if accepted:
+                        self.last_snapshot_at[symbol] = time.time()
+                        self.last_error[symbol] = None
+                    else:
+                        self.last_error[symbol] = (
+                            self.last_error[symbol]
+                            or book.invalid_reason
+                            or "Provider snapshot rejected."
+                        )
+                        self._schedule_resync(symbol)
+                    continue
 
                 if book.state == "SYNCED":
                     accepted = book.apply_event(payload)
@@ -296,6 +317,15 @@ class OrderBookController:
                     )
 
                     if not self.running:
+                        return
+
+                    # A Bybit WebSocket snapshot is authoritative and may
+                    # arrive while the REST fallback is in flight. Preserve
+                    # that newer synchronized state instead of replacing it
+                    # with an older REST snapshot.
+                    if book.state == "SYNCED" and book.last_update_id is not None:
+                        self.last_snapshot_at[symbol] = time.time()
+                        self.last_error[symbol] = None
                         return
 
                     bridge_ready = await self._wait_for_snapshot_bridge(

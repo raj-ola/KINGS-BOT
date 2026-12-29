@@ -4,13 +4,13 @@ import httpx
 import pytest
 
 import kings.market_data as market_data_module
-from kings.market_data import BinanceFuturesClient
+from kings.market_data import BybitLinearClient
 
 
 def make_client(handler):
     transport = httpx.MockTransport(handler)
     http_client = httpx.AsyncClient(transport=transport)
-    return BinanceFuturesClient(client=http_client)
+    return BybitLinearClient(client=http_client)
 
 
 def test_ticker_retries_transient_connect_timeout(monkeypatch):
@@ -26,7 +26,14 @@ def test_ticker_retries_transient_connect_timeout(monkeypatch):
             )
         return httpx.Response(
             200,
-            json={"symbol": "NEARUSDT", "price": "2.50"},
+            json={
+                "retCode": 0,
+                "retMsg": "OK",
+                "result": {
+                    "category": "linear",
+                    "list": [{"symbol": "NEARUSDT", "lastPrice": "2.50"}],
+                },
+            },
             request=request,
         )
 
@@ -64,9 +71,14 @@ def test_depth_snapshot_retries_transient_dns_network_error(monkeypatch):
         return httpx.Response(
             200,
             json={
-                "lastUpdateId": 12345,
-                "bids": [["2.50", "100"]],
-                "asks": [["2.51", "120"]],
+                "retCode": 0,
+                "retMsg": "OK",
+                "result": {
+                    "category": "linear",
+                    "u": 12345,
+                    "b": [["2.50", "100"]],
+                    "a": [["2.51", "120"]],
+                },
             },
             request=request,
         )
@@ -151,3 +163,60 @@ def test_http_400_is_not_retried(monkeypatch):
 
     assert len(calls) == 1
     assert delays == []
+
+
+def test_bybit_kline_rows_are_sorted_and_forming_candle_is_excluded(monkeypatch):
+    day = market_data_module.DAY_MS
+    now_ms = 10 * day
+    monkeypatch.setattr(market_data_module.time, "time", lambda: now_ms / 1000)
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "retCode": 0,
+                "retMsg": "OK",
+                "result": {
+                    "category": "linear",
+                    "list": [
+                        [str(9 * day), "4", "5", "3", "4.5", "20", "0"],
+                        [str(8 * day), "3", "4", "2", "3.5", "10", "0"],
+                        [str(10 * day), "5", "6", "4", "5.5", "30", "0"],
+                    ],
+                },
+            },
+            request=request,
+        )
+
+    async def scenario():
+        client = make_client(handler)
+        try:
+            return await client.candles_interval("NEARUSDT", "1d", 30)
+        finally:
+            await client.close()
+
+    candles = asyncio.run(scenario())
+
+    assert [candle.open_time for candle in candles] == [8 * day, 9 * day]
+    assert candles[-1].close == 4.5
+
+
+def test_three_day_context_uses_only_complete_utc_daily_groups():
+    day = market_data_module.DAY_MS
+    daily = [
+        market_data_module.Candle(day * index, index, index + 2, index - 1, index + 1, 10, day * (index + 1) - 1)
+        for index in range(3, 9)
+    ]
+
+    candles = market_data_module.BybitLinearClient._aggregate_three_day_candles(
+        daily,
+        limit=30,
+    )
+
+    assert len(candles) == 2
+    assert candles[0].open_time == 3 * day
+    assert candles[0].open == 3
+    assert candles[0].high == 7
+    assert candles[0].low == 2
+    assert candles[0].close == 6
+    assert candles[0].volume == 30

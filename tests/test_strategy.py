@@ -1,14 +1,14 @@
 ﻿from kings.models import Candle
 from kings.strategy import atr, ema, analyze
-from kings.market_data import BinanceFuturesClient
+from kings.market_data import BybitLinearClient
 
 
 def test_symbol_allowlist():
-    BinanceFuturesClient._check_symbol("NEARUSDT")
-    BinanceFuturesClient._check_symbol("AAVEUSDT")
+    BybitLinearClient._check_symbol("NEARUSDT")
+    BybitLinearClient._check_symbol("AAVEUSDT")
 
     try:
-        BinanceFuturesClient._check_symbol("BTCUSDT")
+        BybitLinearClient._check_symbol("BTCUSDT")
         assert False
     except ValueError:
         assert True

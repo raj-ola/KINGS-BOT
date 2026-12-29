@@ -167,14 +167,14 @@ def test_controller_start_and_stop_clean_up_background_tasks():
     asyncio.run(scenario())
 
 import pytest
-import kings.binance_streams as binance_streams_module
+import kings.bybit_streams as bybit_streams_module
 import kings.orderbook_controller as controller_module
-from kings.binance_streams import BinanceStreamClient
+from kings.bybit_streams import BybitStreamClient
 
 
 def test_stream_start_rolls_back_if_second_task_creation_fails(monkeypatch):
     async def scenario():
-        client = BinanceStreamClient()
+        client = BybitStreamClient()
         original_create_task = asyncio.create_task
         created = []
         calls = 0
@@ -196,7 +196,7 @@ def test_stream_start_rolls_back_if_second_task_creation_fails(monkeypatch):
             return task
 
         monkeypatch.setattr(
-            binance_streams_module.asyncio,
+            bybit_streams_module.asyncio,
             "create_task",
             fail_second,
         )
@@ -206,7 +206,7 @@ def test_stream_start_rolls_back_if_second_task_creation_fails(monkeypatch):
                 await client.start()
         finally:
             monkeypatch.setattr(
-                binance_streams_module.asyncio,
+                bybit_streams_module.asyncio,
                 "create_task",
                 original_create_task,
             )

@@ -1,6 +1,6 @@
 # KINGS V1.2 — Oracle-ready trading intelligence bot
 
-KINGS is an independent signal-generation and trade-management service for **NEARUSDT and AAVEUSDT Binance USDⓈ-M perpetuals only**.
+KINGS is an independent signal-generation and trade-management service for **NEARUSDT and AAVEUSDT Bybit V5 linear perpetuals only**.
 
 ## What this project does
 
@@ -32,8 +32,8 @@ KINGS is packaged as a Docker service. For the Oracle VM deployment, use a persi
 6. Start the service with the existing persistent volume: `docker run -d --name kings --restart unless-stopped --env-file /opt/kings/.env --mount source=kings-data,target=/data -p 127.0.0.1:8080:8080 kings:v1.2`.
 7. Verify `GET /live`, then wait for `GET /ready` to return HTTP 200 after the first completed scan. Until then `/ready` returns HTTP 503. Check `/health` for stream and market-monitor state.
 8. If remote API access is required, place it behind a TLS reverse proxy and restrict access to the admin routes. Do not expose the admin API directly to the public internet.
-9. Run `python scripts/provider_preflight.py` to check Binance REST plus each enabled optional provider. Run `python scripts/provider_preflight.py --telegram-test` only when you explicitly want one test message sent to the configured Telegram chat.
-10. Confirm `/health` shows both Binance WebSocket connections healthy and that `market_monitor.last_event_at` advances. The readiness check confirms successful REST scans; it does not replace stream verification.
+9. Run `python scripts/provider_preflight.py` to check Bybit REST plus each enabled optional provider. Run `python scripts/provider_preflight.py --telegram-test` only when you explicitly want one test message sent to the configured Telegram chat.
+10. Confirm `/health` shows both Bybit WebSocket connections healthy and that `market_monitor.last_event_at` advances. The readiness check confirms successful REST scans; it does not replace stream verification.
 
 If an existing named Docker volume contains the production database, reuse that exact volume name. Do not create a new empty volume as a substitute. The included `railway.json` is retained for optional Railway compatibility; it is not required for Oracle VM deployment.
 
@@ -42,7 +42,11 @@ Recommended variables:
 | Variable | Required | Default |
 |---|---:|---|
 | `KINGS_MODE` | No | `observe` |
-| `BINANCE_BASE_URL` | No | `https://fapi.binance.com` |
+| `BYBIT_BASE_URL` | No | `https://api.bybit.com` |
+| `BYBIT_WS_URL` | No | `wss://stream.bybit.com/v5/public/linear` |
+| `BYBIT_DEMO_API_URL` | No | `https://api-demo.bybit.com` |
+| `BYBIT_DEMO_CREDENTIALS_FILE` | Required for account preflight | unset; protected file outside repository |
+| `BYBIT_DEMO_ACCOUNT_TYPE` | No | `UNIFIED` |
 | `SCAN_INTERVAL_SECONDS` | No | `3600` |
 | `KINGS_DB_PATH` | No | `/data/kings.sqlite3` |
 | `KINGS_API_TOKEN` | Yes for admin API | unset |
@@ -55,8 +59,43 @@ Recommended variables:
 | `MIN_REWARD_RISK` | No | `1.8` |
 | `MAX_SIGNAL_AGE_HOURS` | No | `12` |
 | `LOG_LEVEL` | No | `INFO` |
+| `PEIR_ENABLED` | No | `0` |
+| `PEIR_BASE_URL` | Required when enabled | unset |
+| `PEIR_HMAC_SECRET_FILE` | Required when enabled | unset |
+| `PEIR_TIMEOUT_SECONDS` | No | `3` |
+| `PEIR_MAX_RETRIES` | No | `2` |
 
-`KINGS_MODE=observe` is the deployment marker. The application has no exchange order-placement implementation or execution-mode switch; it never sends orders to Binance in any mode.
+`KINGS_MODE=observe` is the deployment marker. The application has no exchange order-placement implementation or execution-mode switch; it never sends orders to Bybit in any mode.
+
+### Bybit Demo account preflight
+
+For the Bybit Demo Trading account, keep `BYBIT_API_KEY` and
+`BYBIT_API_SECRET` in a protected file outside Git and run:
+
+```text
+python scripts/bybit_demo_preflight.py --credentials-file C:\path\KINGS-BYBIT-DEMO.env
+```
+
+This checks authenticated API-key metadata and the configured wallet balance
+endpoint only. It does not enable execution and does not place, amend, cancel,
+transfer or withdraw anything. Demo account credentials use Bybit's separate
+`api-demo.bybit.com` domain; public market data continues to use the public
+Bybit market endpoints.
+
+### PEIR paper-signal handoff
+
+The optional PEIR publisher is disabled unless `PEIR_ENABLED=1`. When enabled,
+KINGS sends only its already-created paper signal envelopes and complete signal
+lifecycle snapshots to the authenticated PEIR intake. The HMAC secret is read
+from the protected file named by `PEIR_HMAC_SECRET_FILE`; it is never logged or
+stored in the repository. The publisher uses bounded retries and stable
+signal/snapshot idempotency keys. PEIR publication failure is visible in
+`/health` and does not convert a market-price observation into an order.
+
+The scalar `entry_price` sent to PEIR is the midpoint of KINGS's validated entry
+zone. The exact `entry_low` and `entry_high` remain in metadata, along with the
+KINGS method, lifecycle generation, revision, and source candle. This is a
+transport mapping only; it does not change KINGS strategy decisions.
 
 ## API
 
@@ -122,7 +161,7 @@ Do not infer current exposure from these records. Confirm live positions with th
 
 ## Security
 
-Never commit `.env`, exchange credentials, Telegram tokens or provider secrets. KINGS uses public Binance market data only. Admin routes require `KINGS_API_TOKEN`. Supply secrets through the Oracle service environment, not source control.
+Never commit `.env`, exchange credentials, Telegram tokens or provider secrets. KINGS uses public Bybit market data only. Admin routes require `KINGS_API_TOKEN`. Supply secrets through the Oracle service environment, not source control.
 
 ## KINGS V1.1 strategy and context expansion (implementation status)
 
@@ -134,7 +173,7 @@ prevailing 4H EMA regime. These are rule-based candidate screens, not
 statistically validated signals; paper testing and further calibration are
 required before production reliance.
 
-The manager requests completed 1H, 1D, 3D, 1W and 1M Binance candles and
+The manager requests completed 1H, 1D, 3D, 1W and 1M Bybit candles and
 reports their EMA20 regime as context. The 4H timeframe remains the primary
 setup engine. An independent swing generator now also screens completed 1D
 structure for multi-day demand and supply pullbacks, with daily ATR-based
@@ -179,7 +218,7 @@ or withdrawal methods.
   malformed or mismatched data produces a neutral adjustment. This is a
   corroboration/tie-breaker only, not an independent trade trigger.
 
-Provider failures do not stop the Binance technical scan. Provider health is
+Provider failures do not stop the Bybit technical scan. Provider health is
 reported separately. No live provider account connection has been verified by
 this source package alone.
 
@@ -198,13 +237,13 @@ LIMITED; strong corroboration requires both independent domains to agree.
 Conflicting evidence is labelled MIXED and reduces the net adjustment. The score
 is a heuristic ranking modifier, not a calibrated win probability. Consensus never creates a trade, suppresses a technical candidate,
 changes the independent long/short, countertrend, reversal or swing engines, or
-replaces General Manager arbitration. Binance technical structure remains the
+replaces General Manager arbitration. Bybit technical structure remains the
 primary source of candidate eligibility. The consensus result is included in
 scan output and signal notifications.
 
 ## Live price observation
 
-The existing Binance market stream now forwards one-second mark-price updates
+The existing Bybit market stream now forwards mark-price updates
 into a separate observer. It alerts when a stored signal entry zone or
 structural invalidation is touched, and when a user-registered open trade's
 stop or target price is observed. It deliberately does not report TP/SL events
@@ -222,7 +261,7 @@ SQLite work.
   assumed to be live or available.
 - Forward/out-of-sample calibration of the implemented independent daily swing
   generator, consensus weighting and manager arbitration.
-- End-to-end continuous monitoring has not been verified against a live Binance stream and Telegram destination; local unit tests cover event observation and deduplication only.
+- End-to-end continuous monitoring has not been verified against a live Bybit stream and Telegram destination; local unit tests cover event observation and deduplication only.
 - Deployment-specific health/readiness, persistent-volume and alert-delivery
   verification on the Oracle host.
 # Trade outcome reporting and Telegram dashboard

@@ -6,7 +6,7 @@ import math
 import time
 
 from .models import SYMBOLS, utc_now
-from .market_data import BinanceFuturesClient
+from .market_data import BybitLinearClient
 from .strategy import analyze, analyze_swing, ema
 from .storage import Store
 from .notifications import notify
@@ -18,6 +18,7 @@ from .integrations.providers import (
 )
 from .engines import GeneralManager
 from .consensus import evaluate_cross_provider_consensus
+from .peir_client import PeirClient, PeirClientError, PeirClientPayloadError
 
 
 log = logging.getLogger("kings")
@@ -135,7 +136,7 @@ def _liquidation_context_score(side, liquidation_context, minimum_total_usd=1000
 
 class KingsManager:
     def __init__(self):
-        self.client = BinanceFuturesClient()
+        self.client = BybitLinearClient()
         self.store = Store()
         self.last_scan = None
         self.last_scan_status = None
@@ -151,6 +152,32 @@ class KingsManager:
         self.general_manager = GeneralManager()
         self.market_monitor = {"last_event_at": None, "last_event_delay_ms": None,
                               "events_processed": 0, "notification_failures": 0}
+        self.peir = None
+        self._peir_state = {
+            "status": "DISABLED",
+            "last_success_at": None,
+            "last_failure_at": None,
+            "last_error": None,
+            "consecutive_failures": 0,
+            "signals_published": 0,
+            "lifecycle_published": 0,
+        }
+        if settings.peir_enabled:
+            try:
+                self.peir = PeirClient.from_secret_file(
+                    settings.peir_base_url,
+                    settings.peir_hmac_secret_file,
+                    timeout_seconds=settings.peir_timeout_seconds,
+                    max_retries=settings.peir_max_retries,
+                )
+                self._peir_state["status"] = "CONFIGURED"
+            except PeirClientError as exc:
+                self._peir_state["status"] = "CONFIG_ERROR"
+                self._peir_state["last_error"] = type(exc).__name__
+                log.error(
+                    "PEIR publisher disabled due to configuration error: %s",
+                    type(exc).__name__,
+                )
 
     def market_monitor_health(self):
         state = getattr(self, "market_monitor", {}) or {}
@@ -161,6 +188,180 @@ class KingsManager:
             "notification_failures": state.get("notification_failures", 0),
             "note": "Observed mark-price events; exchange execution is not confirmed by this monitor.",
         }
+
+    def peir_health(self):
+        state = getattr(self, "_peir_state", None) or {
+            "status": "DISABLED",
+            "last_success_at": None,
+            "last_failure_at": None,
+            "last_error": None,
+            "consecutive_failures": 0,
+            "signals_published": 0,
+            "lifecycle_published": 0,
+        }
+        return {
+            "status": state.get("status", "DISABLED"),
+            "enabled": bool(getattr(self, "peir", None)),
+            "last_success_at": state.get("last_success_at"),
+            "last_failure_at": state.get("last_failure_at"),
+            "last_error": state.get("last_error"),
+            "consecutive_failures": state.get("consecutive_failures", 0),
+            "signals_published": state.get("signals_published", 0),
+            "lifecycle_published": state.get("lifecycle_published", 0),
+            "note": "Authenticated paper-signal intake only; no exchange execution.",
+        }
+
+    def _record_peir_success(self, kind):
+        state = getattr(self, "_peir_state", None)
+        if state is None:
+            return
+        state["status"] = "CONNECTED"
+        state["last_success_at"] = utc_now()
+        state["last_error"] = None
+        state["consecutive_failures"] = 0
+        state[f"{kind}_published"] = int(state.get(f"{kind}_published", 0)) + 1
+
+    def _record_peir_failure(self, exc):
+        state = getattr(self, "_peir_state", None)
+        if state is None:
+            return
+        state["status"] = "DEGRADED"
+        state["last_failure_at"] = utc_now()
+        state["last_error"] = type(exc).__name__
+        state["consecutive_failures"] = int(state.get("consecutive_failures", 0)) + 1
+
+    @staticmethod
+    def _peir_signal_payload(candidate, outcome):
+        signal_id = int(outcome["signal_id"])
+        generation = int(outcome.get("generation") or 1)
+        revision = int(outcome.get("revision") or 1)
+        entry_low = float(candidate.entry_low)
+        entry_high = float(candidate.entry_high)
+        if entry_low <= 0 or entry_high <= 0 or entry_low > entry_high:
+            raise PeirClientPayloadError("signal.entry_zone_invalid")
+        source_payload = outcome.get("payload")
+        observed_at = (
+            source_payload.get("created_at")
+            if isinstance(source_payload, dict)
+            else None
+        ) or getattr(candidate, "created_at", None)
+        if not isinstance(observed_at, str) or not observed_at:
+            raise PeirClientPayloadError("signal.created_at_missing")
+        metadata = {
+            "entry_mapping": "zone_midpoint",
+            "entry_low": entry_low,
+            "entry_high": entry_high,
+            "method": str(candidate.method)[:128],
+            "grade": str(getattr(candidate, "grade", "UNKNOWN"))[:32],
+            "rationale": str(getattr(candidate, "rationale", ""))[:512],
+            "structural_invalidation": float(candidate.structural_invalidation),
+            "source_candle_close": getattr(candidate, "source_candle_close", None),
+            "engine": getattr(candidate, "engine", None),
+            "manager_score": getattr(candidate, "manager_score", None),
+            "generation": generation,
+            "revision": revision,
+        }
+        return {
+            "contract_version": "peir.signal.v1",
+            "source_bot": "KINGS",
+            "signal_id": f"kings:{signal_id}:g{generation}:r{revision}",
+            "event_id": f"kings:event:{signal_id}:g{generation}:r{revision}",
+            "symbol": str(candidate.symbol).upper(),
+            "side": str(candidate.side).upper(),
+            "status": str(candidate.status).upper(),
+            "entry_price": (entry_low + entry_high) / 2,
+            "stop_price": float(candidate.stop),
+            "targets": [float(value) for value in candidate.targets],
+            "observed_at": observed_at,
+            "strategy_version": f"kings:{str(candidate.method)[:112]}",
+            "metadata": metadata,
+        }
+
+    def _peir_lifecycle_payload(self, started, summary):
+        rows = self.store.recent_signals(limit=129)
+        if len(rows) > 128:
+            raise PeirClientPayloadError("lifecycle.signal_count_exceeded")
+        prices = {
+            symbol: data.get("price")
+            for symbol, data in summary.get("symbols", {}).items()
+            if isinstance(data, dict)
+        }
+        signals = []
+        for row in rows:
+            lifecycle_status = row.get("lifecycle_status")
+            if lifecycle_status == "SUPERSEDED":
+                continue
+            if lifecycle_status not in {"ACTIVE", "WATCHING", "INVALIDATED", "EXPIRED", "CANCELED"}:
+                raise PeirClientPayloadError("lifecycle.state_invalid")
+            try:
+                payload = json.loads(row.get("payload") or "{}")
+                generation = int(row.get("generation") or 1)
+                revision = int(row.get("revision") or 1)
+                signal_row_id = int(row["id"])
+                entry_low = float(payload["entry_low"])
+                entry_high = float(payload["entry_high"])
+                stop_price = float(payload["stop"])
+                targets = [float(value) for value in payload["targets"]]
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise PeirClientPayloadError("lifecycle.signal_record_invalid") from exc
+            current_price = prices.get(row.get("symbol"))
+            try:
+                current_price = float(current_price) if current_price is not None else None
+            except (TypeError, ValueError):
+                current_price = None
+            signals.append({
+                "signal_id": f"kings:{signal_row_id}:g{generation}:r{revision}",
+                "symbol": str(row["symbol"]).upper(),
+                "side": str(row["side"]).upper(),
+                "status": str(row.get("status") or payload.get("status") or "ACTIONABLE_SIGNAL").upper(),
+                "lifecycle_status": lifecycle_status,
+                "revision": revision,
+                "generation": generation,
+                "entry_low": entry_low,
+                "entry_high": entry_high,
+                "stop_price": stop_price,
+                "targets": targets,
+                "current_price": current_price,
+            })
+        safe_started = "".join(
+            char for char in str(started)
+            if char.isalnum() or char in "_.:-"
+        )
+        return {
+            "contract_version": "peir.signal_lifecycle.v1",
+            "source_bot": "KINGS",
+            "snapshot_id": f"kings:lifecycle:{safe_started}"[:128],
+            "observed_at": str(started),
+            "signals": signals,
+        }
+
+    async def _publish_peir_signal(self, candidate, outcome, summary):
+        publisher = getattr(self, "peir", None)
+        if publisher is None:
+            return
+        try:
+            payload = self._peir_signal_payload(candidate, outcome)
+            await asyncio.to_thread(publisher.send_signal, payload)
+            self._record_peir_success("signals")
+            summary["peir"]["signals_published"] += 1
+        except Exception as exc:
+            self._record_peir_failure(exc)
+            summary["peir"]["failures"] += 1
+            log.warning("PEIR signal publication failed: %s", type(exc).__name__)
+
+    async def _publish_peir_lifecycle(self, started, summary):
+        publisher = getattr(self, "peir", None)
+        if publisher is None:
+            return
+        try:
+            payload = self._peir_lifecycle_payload(started, summary)
+            await asyncio.to_thread(publisher.send_lifecycle, payload)
+            self._record_peir_success("lifecycle")
+            summary["peir"]["lifecycle_published"] += 1
+        except Exception as exc:
+            self._record_peir_failure(exc)
+            summary["peir"]["failures"] += 1
+            log.warning("PEIR lifecycle publication failed: %s", type(exc).__name__)
 
     async def _on_market_event(self, event):
         """Observe live trade/mark prices; touches never imply an executed order."""
@@ -463,6 +664,12 @@ class KingsManager:
             "invalidated_signals": 0,
             "expired_signals": 0,
             "notification_failures": 0,
+            "peir": {
+                "status": self.peir_health()["status"],
+                "signals_published": 0,
+                "lifecycle_published": 0,
+                "failures": 0,
+            },
             "errors": [],
             "providers": {
                 "blockmetric": ("PENDING" if getattr(self, "blockmetric", None) else ("MISSING_API_KEY" if settings.blockmetric_enabled else "DISABLED")),
@@ -665,6 +872,13 @@ class KingsManager:
                                 f"Unsupported signal action: {action}"
                             )
 
+                        if action in ("CREATED", "MATERIALLY_UPDATED", "REOPENED"):
+                            await self._publish_peir_signal(
+                                candidate,
+                                outcome,
+                                summary,
+                            )
+
                         should_notify = (
                             action in (
                                 "CREATED",
@@ -715,6 +929,7 @@ class KingsManager:
                     )
 
             await self._manage_open_trades()
+            await self._publish_peir_lifecycle(started, summary)
 
             status = "PARTIAL" if summary["errors"] else "OK"
 
@@ -779,7 +994,7 @@ class KingsManager:
                 "role": "CONTEXT_ONLY_4H_REMAINS_SETUP_TIMEFRAME"}
 
     async def _external_market_context(self, symbol, _legacy_snapshot=None):
-        """Collect optional read-only context; never suppress the core Binance scan."""
+        """Collect optional read-only context; never suppress the core Bybit scan."""
         result = {
             "symbol": symbol,
             "sources": {},
