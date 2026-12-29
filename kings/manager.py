@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import time
+from types import SimpleNamespace
 
 from .models import SYMBOLS, utc_now
 from .market_data import BlofinFuturesClient
@@ -153,6 +154,10 @@ class KingsManager:
         self.market_monitor = {"last_event_at": None, "last_event_delay_ms": None,
                               "events_processed": 0, "notification_failures": 0}
         self.peir = None
+        # Lifecycle snapshots must not advertise a signal revision that PEIR
+        # has never accepted.  This is especially important when an existing
+        # KINGS database is connected to a fresh PEIR ledger.
+        self._peir_signal_ids = set()
         self._peir_state = {
             "status": "DISABLED",
             "last_success_at": None,
@@ -277,8 +282,39 @@ class KingsManager:
             "metadata": metadata,
         }
 
+    @staticmethod
+    def _peir_signal_payload_from_row(row):
+        """Rebuild one PEIR signal envelope from durable KINGS state."""
+        try:
+            payload = json.loads(row.get("payload") or "{}")
+            candidate = SimpleNamespace(
+                symbol=row["symbol"],
+                side=row["side"],
+                method=row.get("method") or payload["method"],
+                grade=payload.get("grade", "UNKNOWN"),
+                entry_low=float(payload["entry_low"]),
+                entry_high=float(payload["entry_high"]),
+                stop=float(payload["stop"]),
+                targets=[float(value) for value in payload["targets"]],
+                structural_invalidation=float(payload["structural_invalidation"]),
+                rationale=payload.get("rationale", ""),
+                status=row.get("status") or payload.get("status", "ACTIONABLE_SIGNAL"),
+                source_candle_close=payload.get("source_candle_close"),
+                engine=payload.get("engine"),
+                manager_score=payload.get("manager_score"),
+                created_at=payload.get("created_at") or row.get("created_at"),
+            )
+            return KingsManager._peir_signal_payload(candidate, {
+                "signal_id": int(row["id"]),
+                "generation": int(row.get("generation") or 1),
+                "revision": int(row.get("revision") or 1),
+            })
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise PeirClientPayloadError("signal.record_invalid") from exc
+
     def _peir_lifecycle_payload(self, started, summary):
         rows = self.store.recent_signals(limit=129)
+        published_ids = getattr(self, "_peir_signal_ids", None)
         if len(rows) > 128:
             raise PeirClientPayloadError("lifecycle.signal_count_exceeded")
         prices = {
@@ -323,6 +359,8 @@ class KingsManager:
                 "targets": targets,
                 "current_price": current_price,
             })
+            if published_ids is not None and signals[-1]["signal_id"] not in published_ids:
+                signals.pop()
         safe_started = "".join(
             char for char in str(started)
             if char.isalnum() or char in "_.:-"
@@ -335,6 +373,37 @@ class KingsManager:
             "signals": signals,
         }
 
+    async def _bootstrap_peir_signals(self):
+        """Register current active/watch signals before lifecycle publication.
+
+        The bootstrap is idempotent at PEIR's signal contract boundary.  It
+        intentionally excludes old terminal rows from a fresh PEIR ledger;
+        only signal revisions accepted during this process are eligible for
+        lifecycle snapshots.
+        """
+        publisher = getattr(self, "peir", None)
+        rows_fn = getattr(self.store, "recent_signals", None)
+        if publisher is None or not callable(rows_fn):
+            return
+        try:
+            rows = rows_fn(limit=128)
+        except Exception as exc:
+            self._record_peir_failure(exc)
+            log.warning("PEIR signal bootstrap could not read KINGS state: %s", type(exc).__name__)
+            return
+
+        for row in rows:
+            if row.get("lifecycle_status") not in {"ACTIVE", "WATCHING"}:
+                continue
+            try:
+                payload = self._peir_signal_payload_from_row(row)
+                await asyncio.to_thread(publisher.send_signal, payload)
+                self._peir_signal_ids.add(payload["signal_id"])
+                self._record_peir_success("signals")
+            except Exception as exc:
+                self._record_peir_failure(exc)
+                log.warning("PEIR signal bootstrap failed: %s", type(exc).__name__)
+
     async def _publish_peir_signal(self, candidate, outcome, summary):
         publisher = getattr(self, "peir", None)
         if publisher is None:
@@ -342,6 +411,7 @@ class KingsManager:
         try:
             payload = self._peir_signal_payload(candidate, outcome)
             await asyncio.to_thread(publisher.send_signal, payload)
+            self._peir_signal_ids.add(payload["signal_id"])
             self._record_peir_success("signals")
             summary["peir"]["signals_published"] += 1
         except Exception as exc:
@@ -453,6 +523,7 @@ class KingsManager:
             await self.orderbook.start()
             self.orderbook_started = True
             self.orderbook_start_error = None
+            await self._bootstrap_peir_signals()
             return True
 
         except Exception as exc:

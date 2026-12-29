@@ -43,6 +43,10 @@ Active branch: `codex/kings-blofin-peir-integration-20261229`
 - The PEIR publisher is disabled by default (`PEIR_ENABLED=0`).
 - When explicitly enabled, KINGS sends only authenticated paper signal and
   complete lifecycle envelopes; it never sends exchange orders.
+- KINGS now idempotently registers current active/watch signal revisions at
+  startup and filters lifecycle snapshots to revisions accepted by the active
+  PEIR ledger. This prevents legacy local signal rows from blocking a clean
+  PEIR handoff with `lifecycle.signal_not_found`.
 - PEIR execution remains disabled and no live or Demo order was placed.
 
 ## Verification
@@ -50,7 +54,7 @@ Active branch: `codex/kings-blofin-peir-integration-20261229`
 - BloFin-focused unit and contract tests: **43 passed** before the final
   live-payload compatibility correction; the final full suite below includes
   that correction.
-- Final KINGS full suite: **184 passed**, one existing Starlette/httpx
+- Final KINGS full suite: **185 passed**, one existing Starlette/httpx
   deprecation warning.
 - `compileall -q kings tests scripts`: verified with exit 0.
 - `git diff --check`: verified with exit 0.

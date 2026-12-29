@@ -89,6 +89,9 @@ from the protected file named by `PEIR_HMAC_SECRET_FILE`; it is never logged or
 stored in the repository. The publisher uses bounded retries and stable
 signal/snapshot idempotency keys. PEIR publication failure is visible in
 `/health` and does not convert a market-price observation into an order.
+At startup, KINGS idempotently registers current active/watch signal revisions
+and includes only successfully registered revisions in lifecycle snapshots. This
+keeps a fresh PEIR ledger from being blocked by unrelated legacy KINGS rows.
 
 The scalar `entry_price` sent to PEIR is the midpoint of KINGS's validated entry
 zone. The exact `entry_low` and `entry_high` remain in metadata, along with the

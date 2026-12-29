@@ -177,6 +177,40 @@ def test_kings_lifecycle_mapping_is_complete_and_excludes_superseded():
     assert payload["signals"][0]["current_price"] == 89.5
 
 
+def test_kings_lifecycle_filters_signal_revisions_not_registered_with_peir():
+    manager = KingsManager.__new__(KingsManager)
+    manager._peir_signal_ids = {"kings:8:g1:r1"}
+    manager.store = SimpleNamespace(recent_signals=lambda limit: [
+        {
+            "id": 8, "symbol": "AAVEUSDT", "side": "SHORT",
+            "status": "ACTIONABLE_SIGNAL", "lifecycle_status": "ACTIVE",
+            "revision": 1, "generation": 1,
+            "payload": json.dumps({
+                "entry_low": 90, "entry_high": 91, "stop": 94,
+                "targets": [87, 85], "status": "ACTIONABLE_SIGNAL",
+            }),
+        },
+        {
+            "id": 9, "symbol": "NEARUSDT", "side": "LONG",
+            "status": "ACTIONABLE_SIGNAL", "lifecycle_status": "ACTIVE",
+            "revision": 1, "generation": 1,
+            "payload": json.dumps({
+                "entry_low": 10, "entry_high": 11, "stop": 9,
+                "targets": [12, 13], "status": "ACTIONABLE_SIGNAL",
+            }),
+        },
+    ])
+
+    payload = manager._peir_lifecycle_payload(
+        "2026-12-29T14:00:00+00:00",
+        {"symbols": {"AAVEUSDT": {"price": 89.5}}},
+    )
+
+    assert [item["signal_id"] for item in payload["signals"]] == [
+        "kings:8:g1:r1"
+    ]
+
+
 def test_publisher_failure_is_observable_and_does_not_raise_to_scan():
     manager = KingsManager.__new__(KingsManager)
     manager.peir = SimpleNamespace(
