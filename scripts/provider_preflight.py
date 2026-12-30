@@ -16,10 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from kings.config import settings
-from kings.integrations.providers import (
-    BlockmetricClient, BingXSwapClient, normalize_blockmetric_summary,
-)
-from kings.manager import _funding_context_score
+from kings.integrations.providers import BlockmetricClient, normalize_blockmetric_summary
 from kings.market_data import BlofinFuturesClient
 from kings.models import SYMBOLS
 from kings.notifications import notify
@@ -72,47 +69,6 @@ async def main(*, telegram_test: bool = False) -> int:
                         failures.append(f"blockmetric:{symbol}")
         else:
             results["blockmetric"] = "DISABLED"
-
-        if settings.bingx_enabled:
-            client = BingXSwapClient()
-            clients.append(client)
-            for symbol in SYMBOLS:
-                try:
-                    premium, interest = await asyncio.gather(
-                        client.premium_index(symbol), client.open_interest(symbol)
-                    )
-                    p = premium.get("data")
-                    oi = interest.get("data")
-                    p = p[0] if isinstance(p, list) and p else p
-                    oi = oi[0] if isinstance(oi, list) and oi else oi
-                    expected = symbol.replace("USDT", "-USDT")
-                    if not isinstance(p, dict) or not isinstance(oi, dict) or oi.get("symbol") != expected:
-                        raise ValueError("symbol or response schema mismatch")
-                    funding = _funding_context_score(
-                        "LONG", {"data": p}, settings.funding_extreme_threshold,
-                        expected_symbol=symbol,
-                        max_age_seconds=settings.external_intelligence_max_age_seconds,
-                    )
-                    funding_valid = funding["status"] in {
-                        "FUNDING_NEUTRAL", "POSITIVE_FUNDING_CROWDING",
-                        "NEGATIVE_FUNDING_CROWDING",
-                    }
-                    oi_value = float(oi.get("openInterest"))
-                    oi_time = int(oi.get("time"))
-                    oi_age = (__import__("time").time() * 1000 - oi_time) / 1000
-                    oi_valid = math.isfinite(oi_value) and oi_value > 0 and -30 <= oi_age <= settings.external_intelligence_max_age_seconds
-                    results[f"bingx:{symbol}"] = {
-                        "status": "PASS" if funding_valid and oi_valid else "FAIL",
-                        "funding_validation": funding["status"],
-                        "open_interest_age_seconds": round(oi_age, 1),
-                    }
-                    if results[f"bingx:{symbol}"]["status"] != "PASS":
-                        failures.append(f"bingx:{symbol}")
-                except Exception as exc:
-                    results[f"bingx:{symbol}"] = f"FAIL: {type(exc).__name__}"
-                    failures.append(f"bingx:{symbol}")
-        else:
-            results["bingx"] = "DISABLED"
 
         if telegram_test:
             if not settings.telegram_bot_token or not settings.telegram_chat_id:

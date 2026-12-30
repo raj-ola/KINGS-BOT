@@ -53,6 +53,7 @@ def make_manager(monkeypatch, fail_start=False):
 
 def test_manager_starts_orderbook_successfully(monkeypatch):
     manager = make_manager(monkeypatch)
+    assert not hasattr(manager, "peir")
 
     result = asyncio.run(manager.start())
 
@@ -87,6 +88,7 @@ def test_manager_close_stops_orderbook_and_closes_resources(monkeypatch):
 
 def test_manager_start_is_idempotent(monkeypatch):
     manager = make_manager(monkeypatch)
+    assert not hasattr(manager, "peir")
 
     first = asyncio.run(manager.start())
     second = asyncio.run(manager.start())

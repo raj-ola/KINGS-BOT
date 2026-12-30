@@ -80,7 +80,6 @@ Recommended variables:
 | `BLOCKMETRIC_ENABLED` | No | `false` |
 | `BLOCKMETRIC_API_KEY` | Recommended | unset |
 | `BLOCKMETRIC_ALLOW_KEYLESS` | No | `false` |
-| `BINGX_ENABLED` | No | `false` |
 | `MIN_REWARD_RISK` | No | `1.8` |
 | `MAX_SIGNAL_AGE_HOURS` | No | `12` |
 | `LOG_LEVEL` | No | `INFO` |
@@ -223,61 +222,21 @@ rule-based and require forward observation/backtesting before their quality
 can be statistically assessed. The reversal engine remains an initial trigger,
 not proof of a confirmed macro trend change.
 
-## Future ecosystem integration contract
+## Optional Blockmetric market intelligence
 
-`kings.integrations.contracts` defines a versioned, allowlisted, freshness-
-checked liquidation-intelligence payload contract for the future Hammer
-adapter. It does not connect to Hammer yet. No Hammer endpoint, credentials or
-production payload have been provided, so Hammer intelligence is not used to
-rank or authorize trades at this stage. KINGS retains independent decision
-authority and manual-only execution.
-
-
-## Optional read-only market-data providers
-
-KINGS can optionally instantiate Blockmetric and BingX adapters during manager
-scans. They are disabled by default and expose no account, order, trade-placement
-or withdrawal methods.
+KINGS may instantiate the read-only Blockmetric adapter during manager scans.
+It has no account, order, trade-placement or withdrawal methods. The adapter is
+disabled by default, validates the documented `longUsd`, `shortUsd` and
+`updatedAt` fields, and applies only a bounded corroboration adjustment when
+total liquidation volume is meaningful and fresh. Keyless access is disabled
+unless `BLOCKMETRIC_ALLOW_KEYLESS=true`; keyless use requires attribution.
 
 - `BLOCKMETRIC_ENABLED=true` and `BLOCKMETRIC_API_KEY` (server-side secret).
   The manager requests a coin-filtered 24-hour liquidation summary for each
-  allowed symbol. It validates the documented `longUsd`, `shortUsd` and
-  `updatedAt` fields and applies a bounded +/-2 corroboration adjustment only
-  when total liquidation volume is at least USD 100,000 and one side is at
-  least 1.5 times the other. This is not a standalone signal trigger. Keyless
-  access is disabled unless `BLOCKMETRIC_ALLOW_KEYLESS=true`; keyless use has
-  strict daily quotas and requires attribution (`Data by Blockmetric`).
-- `BINGX_ENABLED=true`. Public premium-index and open-interest endpoints are
-  requested for each allowed symbol; no BingX API key is required for these
-  public market-data endpoints. A small funding-rate ranking adjustment is
-  applied only when the documented symbol, `time` or `updateTime` timestamp
-  and `lastFundingRate` field validate and the data is fresh. Open-interest
-  values are separately checked for symbol, positive quantity and freshness. Missing, stale,
-  malformed or mismatched data produces a neutral adjustment. This is a
-  corroboration/tie-breaker only, not an independent trade trigger.
+  allowed symbol. It is corroboration only, never a standalone signal trigger.
 
-Provider failures do not stop the BloFin technical scan. Provider health is
-reported separately. No live provider account connection has been verified by
-this source package alone.
-
-## Cross-provider consensus validation (V1.2 addition)
-
-`kings.consensus` evaluates two distinct directional intelligence domains:
-BingX funding-rate crowding and Blockmetric liquidation imbalance. Each domain
-contributes at most one vote. BingX open interest is participation context only,
-not a directional vote. Provider adapters must first pass their existing schema,
-symbol and freshness validation; missing, stale, malformed or neutral evidence
-is excluded.
-
-Consensus reports supporting/opposing domains, coverage, agreement ratio, strength
-and a bounded ranking adjustment (maximum +/-3.2 points). One provider alone is
-LIMITED; strong corroboration requires both independent domains to agree.
-Conflicting evidence is labelled MIXED and reduces the net adjustment. The score
-is a heuristic ranking modifier, not a calibrated win probability. Consensus never creates a trade, suppresses a technical candidate,
-changes the independent long/short, countertrend, reversal or swing engines, or
-replaces General Manager arbitration. BloFin technical structure remains the
-primary source of candidate eligibility. The consensus result is included in
-scan output and signal notifications.
+Blockmetric failures do not stop the BloFin technical scan; they are reported
+as unavailable context and contribute no score adjustment.
 
 ## Live price observation
 
@@ -295,10 +254,8 @@ SQLite work.
 
 ## Remaining integration work
 
-- Hammer REST/WebSocket adapter and production payload contract; Hammer is not
-  assumed to be live or available.
 - Forward/out-of-sample calibration of the implemented independent daily swing
-  generator, consensus weighting and manager arbitration.
+  generator and manager arbitration.
 - End-to-end continuous monitoring has not been verified against a BloFin stream and Telegram destination; local unit tests cover event observation and deduplication only.
 - Deployment-specific health/readiness, persistent-volume and alert-delivery
   verification on the Oracle host.

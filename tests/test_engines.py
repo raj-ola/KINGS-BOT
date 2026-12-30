@@ -22,7 +22,7 @@ def test_general_manager_keeps_countertrend_when_htf_is_opposed():
     assert len(result["ranked"]) == 2
     assert any(item["engine"] == "COUNTERTREND_RECOVERY" for item in result["ranked"])
     assert result["conflicts"][0]["status"] == "OPPOSING_SETUP_REQUIRES_MANUAL_REVIEW"
-    assert result["execution"] == "MANUAL_ONLY"
+    assert result["execution"] == "RANKED_FOR_HANDOFF"
 
 
 def test_4h_candidate_is_not_relabelled_as_swing_when_htfs_align():
@@ -50,46 +50,14 @@ def test_independent_swing_candidate_is_not_vetoed_by_opposing_htfs():
     assert result["ranked"][0]["score"] > 50
 
 
-def test_consensus_opposition_adjusts_rank_but_never_vetoes_candidate():
-    long_candidate = candidate("LONG", "4H_COUNTERTREND_SWEEP_RECLAIM")
-    context = {
-        "LONG": {
-            "score_adjustment": -4,
-            "consensus": {
-                "status": "PROVIDER_EVIDENCE_OPPOSES_SETUP",
-                "strength": "STRONG",
-                "ranking_adjustment": -4.0,
-                "policy": "ADVISORY_ONLY_NO_TECHNICAL_VETO",
-            },
-        }
-    }
-    result = GeneralManager().assess([long_candidate], funding_context=context)
-    assert len(result["ranked"]) == 1
-    assert result["ranked"][0]["cross_provider_consensus"]["strength"] == "STRONG"
-    assert result["ranked"][0]["intelligence_adjustment"] == -4
-    assert result["execution"] == "MANUAL_ONLY"
+def test_blockmetric_adjustment_is_bounded_to_candidate_context():
+    candidate_long = candidate("LONG", "4H_COUNTERTREND_SWEEP_RECLAIM")
+    candidate_long._provider_context = {"score_adjustment": 2}
 
+    result = GeneralManager().assess([candidate_long])
 
-def test_general_manager_uses_candidate_specific_consensus_and_keeps_fractional_adjustment():
-    first = candidate("LONG", "4H_COUNTERTREND_SWEEP_RECLAIM", rr=2.0)
-    second = candidate("LONG", "4H_DEMAND_FIRST_TOUCH", rr=2.0)
-    first._provider_context = {
-        "score_adjustment": 1.6,
-        "consensus": {"status": "PROVIDER_EVIDENCE_SUPPORTS_SETUP", "strength": "LIMITED", "ranking_adjustment": 1.6},
-    }
-    second._provider_context = {
-        "score_adjustment": -3.2,
-        "consensus": {"status": "PROVIDER_EVIDENCE_OPPOSES_SETUP", "strength": "STRONG", "ranking_adjustment": -3.2},
-    }
-
-    result = GeneralManager().assess([first, second])
-    by_method = {item["method"]: item for item in result["ranked"]}
-
-    assert by_method[first.method]["intelligence_adjustment"] == 1.6
-    assert by_method[second.method]["intelligence_adjustment"] == -3.2
-    assert by_method[first.method]["cross_provider_consensus"]["strength"] == "LIMITED"
-    assert by_method[second.method]["cross_provider_consensus"]["strength"] == "STRONG"
-    assert first.manager_score > second.manager_score
+    assert result["ranked"][0]["provider_adjustment"] == 2
+    assert candidate_long.manager_score > 50
 
 
 def test_general_manager_result_is_json_serializable():
@@ -115,4 +83,4 @@ def test_general_manager_result_is_json_serializable():
     assert '"top_candidate"' in encoded
     assert result["top_candidate"]["symbol"] == "NEARUSDT"
     assert result["top_candidate"]["side"] == "LONG"
-    assert result["execution"] == "MANUAL_ONLY"
+    assert result["execution"] == "RANKED_FOR_HANDOFF"

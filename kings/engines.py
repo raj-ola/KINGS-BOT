@@ -76,9 +76,8 @@ class GeneralManager:
             TrendReversalManager(), SwingManager(),
         )
 
-    def assess(self, candidates, timeframe_context=None, funding_context=None):
+    def assess(self, candidates, timeframe_context=None):
         ranked = []
-        funding_context = funding_context or {}
         for candidate in candidates:
             assessments = [
                 result for engine in self.engines
@@ -87,17 +86,11 @@ class GeneralManager:
             if not assessments:
                 continue
             base = 50.0 + min(max(float(getattr(candidate, "rr_to_tp1", 0.0)), 0.0), 5.0) * 5.0
-            # Prefer evidence attached to this exact candidate. Side-level
-            # fallback is retained only for older callers; it must not be used
-            # by the live scan because several same-side candidates can have
-            # materially different provider evidence.
-            funding = getattr(candidate, "_provider_context", None)
-            if not isinstance(funding, dict):
-                funding = funding_context.get(id(candidate))
-            if not isinstance(funding, dict):
-                funding = funding_context.get(getattr(candidate, "side", ""), {})
+            provider_context = getattr(candidate, "_provider_context", None)
+            if not isinstance(provider_context, dict):
+                provider_context = {}
             try:
-                raw_adjustment = funding.get("score_adjustment", 0)
+                raw_adjustment = provider_context.get("score_adjustment", 0)
                 adjustment = float(raw_adjustment)
                 if isinstance(raw_adjustment, bool) or not math.isfinite(adjustment):
                     adjustment = 0.0
@@ -107,11 +100,6 @@ class GeneralManager:
             score = round(max(0.0, min(100.0, base + engine_bonus + adjustment)), 2)
             candidate.engine = "+".join(item.engine for item in assessments)
             candidate.manager_score = score
-            candidate.cross_provider_consensus = funding.get("consensus", {
-                "status": "NO_DIRECTIONAL_CONSENSUS", "strength": "NONE",
-                "ranking_adjustment": 0.0,
-                "policy": "ADVISORY_ONLY_NO_TECHNICAL_VETO",
-            })
             ranked.append({
                 "candidate": candidate,
                 "symbol": candidate.symbol,
@@ -120,14 +108,7 @@ class GeneralManager:
                 "engine": candidate.engine,
                 "score": score,
                 "technical_rr": candidate.rr_to_tp1,
-                "intelligence_adjustment": adjustment,
-                "funding_adjustment": adjustment,  # backwards-compatible response field
-                "cross_provider_consensus": funding.get("consensus", {
-                    "status": "NO_DIRECTIONAL_CONSENSUS",
-                    "strength": "NONE",
-                    "ranking_adjustment": 0.0,
-                    "policy": "ADVISORY_ONLY_NO_TECHNICAL_VETO",
-                }),
+                "provider_adjustment": adjustment,
                 "engine_rationale": [item.rationale for item in assessments],
             })
         ranked.sort(key=lambda item: (item["score"], item["technical_rr"]), reverse=True)
@@ -163,5 +144,5 @@ class GeneralManager:
             ),
             "conflicts": conflicts,
             "decision": "RANKED_FOR_MANUAL_REVIEW" if ranked else "NO_QUALIFIED_CANDIDATES",
-            "execution": "MANUAL_ONLY",
+            "execution": "RANKED_FOR_HANDOFF",
         }

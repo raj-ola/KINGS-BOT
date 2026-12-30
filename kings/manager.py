@@ -14,11 +14,8 @@ from .notifications import notify
 from .orderbook_controller import OrderBookController
 from .liquidity import assess_liquidity
 from .config import settings
-from .integrations.providers import (
-    BlockmetricClient, BingXSwapClient, normalize_blockmetric_summary,
-)
 from .engines import GeneralManager
-from .consensus import evaluate_cross_provider_consensus
+from .integrations.providers import BlockmetricClient, normalize_blockmetric_summary
 from .peir_client import PeirClient, PeirClientError, PeirClientPayloadError
 
 
@@ -52,15 +49,6 @@ def fmt_candidate(
     if generation is not None:
         message += f"Opportunity generation: {generation}\n"
 
-    consensus = getattr(candidate, "cross_provider_consensus", None)
-    if isinstance(consensus, dict):
-        message += (
-            "Provider consensus: "
-            f"{consensus.get('status', 'UNAVAILABLE')} / "
-            f"{consensus.get('strength', 'NONE')} "
-            f"(adjustment {consensus.get('ranking_adjustment', 0)})\n"
-        )
-
     if settings.peir_enabled:
         message += "Execution delegated to authenticated PEIR; provider execution and lifecycle state are PEIR-owned."
     else:
@@ -78,44 +66,8 @@ def fmt_candidate(
     return message
 
 
-def _funding_context_score(side, premium_payload, threshold, *, expected_symbol=None, max_age_seconds=300):
-    """Small, bounded contrarian adjustment from an explicit fundingRate field."""
-    if side not in ("LONG", "SHORT") or not isinstance(premium_payload, dict):
-        return {"score_adjustment": 0, "status": "NO_VALID_FUNDING_FIELD"}
-    data = premium_payload.get("data")
-    if isinstance(data, list):
-        data = data[0] if data and isinstance(data[0], dict) else None
-    if not isinstance(data, dict) or "lastFundingRate" not in data and "fundingRate" not in data:
-        return {"score_adjustment": 0, "status": "NO_VALID_FUNDING_FIELD"}
-    if expected_symbol and data.get("symbol") != expected_symbol.replace("USDT", "-USDT"):
-        return {"score_adjustment": 0, "status": "SYMBOL_MISMATCH"}
-    try:
-        update_time = int(data.get("updateTime", data.get("time")))
-    except (TypeError, ValueError):
-        return {"score_adjustment": 0, "status": "MISSING_SOURCE_TIMESTAMP"}
-    age_seconds = (time.time() * 1000 - update_time) / 1000
-    if age_seconds < -30 or age_seconds > max_age_seconds:
-        return {"score_adjustment": 0, "status": "STALE_SOURCE_DATA", "age_seconds": round(age_seconds, 1)}
-    raw = data.get("lastFundingRate", data.get("fundingRate"))
-    try:
-        rate = float(raw)
-    except (TypeError, ValueError):
-        return {"score_adjustment": 0, "status": "INVALID_FUNDING_FIELD"}
-    if not (-0.05 <= rate <= 0.05):
-        return {"score_adjustment": 0, "status": "FUNDING_OUT_OF_RANGE"}
-    if rate >= threshold:
-        return {"score_adjustment": 3 if side == "SHORT" else -3,
-                "status": "POSITIVE_FUNDING_CROWDING", "funding_rate": rate}
-    if rate <= -threshold:
-        return {"score_adjustment": 3 if side == "LONG" else -3,
-                "status": "NEGATIVE_FUNDING_CROWDING", "funding_rate": rate}
-    return {"score_adjustment": 0, "status": "FUNDING_NEUTRAL", "funding_rate": rate}
-
-
-
-
 def _liquidation_context_score(side, liquidation_context, minimum_total_usd=100000.0):
-    """Very small corroboration score from fresh, coin-filtered liquidation totals."""
+    """Apply a bounded Blockmetric corroboration adjustment."""
     if side not in ("LONG", "SHORT") or not isinstance(liquidation_context, dict):
         return {"score_adjustment": 0, "status": "NO_VALID_LIQUIDATION_CONTEXT"}
     try:
@@ -130,13 +82,15 @@ def _liquidation_context_score(side, liquidation_context, minimum_total_usd=1000
     ratio = max(long_usd, short_usd) / max(min(long_usd, short_usd), 1.0)
     if ratio < 1.5:
         return {"score_adjustment": 0, "status": "BALANCED_LIQUIDATIONS"}
-    # Long liquidations reinforce downside pressure; short liquidations reinforce upside pressure.
     pressured_side = "SHORT" if long_usd > short_usd else "LONG"
     adjustment = 2 if side == pressured_side else -2
-    return {"score_adjustment": adjustment, "status": "LIQUIDATION_IMBALANCE_CORROBORATION",
-            "long_liquidation_usd": long_usd, "short_liquidation_usd": short_usd,
-            "dominance_ratio": round(ratio, 2)}
-
+    return {
+        "score_adjustment": adjustment,
+        "status": "LIQUIDATION_IMBALANCE_CORROBORATION",
+        "long_liquidation_usd": long_usd,
+        "short_liquidation_usd": short_usd,
+        "dominance_ratio": round(ratio, 2),
+    }
 
 class KingsManager:
     def __init__(self):
@@ -150,9 +104,10 @@ class KingsManager:
         self.orderbook_start_error = None
         self.blockmetric = (
             BlockmetricClient(settings.blockmetric_api_key)
-            if settings.blockmetric_enabled and (settings.blockmetric_api_key or settings.blockmetric_allow_keyless) else None
+            if settings.blockmetric_enabled and (
+                settings.blockmetric_api_key or settings.blockmetric_allow_keyless)
+            else None
         )
-        self.bingx = BingXSwapClient() if settings.bingx_enabled else None
         self.general_manager = GeneralManager()
         self.market_monitor = {"last_event_at": None, "last_event_delay_ms": None,
                               "events_processed": 0, "notification_failures": 0}
@@ -833,8 +788,10 @@ class KingsManager:
             },
             "errors": [],
             "providers": {
-                "blockmetric": ("PENDING" if getattr(self, "blockmetric", None) else ("MISSING_API_KEY" if settings.blockmetric_enabled else "DISABLED")),
-                "bingx": "DISABLED" if not getattr(self, "bingx", None) else "PENDING",
+                "blockmetric": (
+                    "PENDING" if getattr(self, "blockmetric", None)
+                    else ("MISSING_API_KEY" if settings.blockmetric_enabled else "DISABLED")
+                ),
             },
         }
 
@@ -868,10 +825,7 @@ class KingsManager:
                         summary["providers"]["blockmetric"] = "RESPONSE_VALIDATED"
                     elif blockmetric is not None:
                         summary["providers"]["blockmetric"] = "PARTIAL_OR_UNAVAILABLE"
-                    if external.get("sources", {}).get("bingx", {}).get("status") == "RESPONSE_VALIDATED":
-                        summary["providers"]["bingx"] = "RESPONSE_VALIDATED"
-                    elif getattr(self, "bingx", None) is not None:
-                        summary["providers"]["bingx"] = "PARTIAL_OR_UNAVAILABLE"
+
                     book = None
                     depth = None
 
@@ -918,42 +872,30 @@ class KingsManager:
                         liquidity_assessments.append(liquidity)
 
                     candidate_scores = []
-                    bingx_premium = external.get("sources", {}).get("bingx", {}).get("premium_index")
+                    blockmetric_data = external.get("sources", {}).get("blockmetric", {}).get("data")
                     for candidate in candidates:
-                        candidate_data = candidate.to_dict()
-                        side = getattr(candidate, "side", candidate_data.get("side"))
-                        funding = _funding_context_score(
-                            side, {"data": bingx_premium},
-                            settings.funding_extreme_threshold,
-                            expected_symbol=symbol,
-                            max_age_seconds=settings.external_intelligence_max_age_seconds,
-                        )
-                        blockmetric_data = external.get("sources", {}).get("blockmetric", {}).get("data")
-                        liquidation = _liquidation_context_score(side, blockmetric_data)
-                        consensus = evaluate_cross_provider_consensus(
-                            side, funding=funding, liquidation=liquidation,
-                        )
-                        combined_adjustment = consensus["ranking_adjustment"]
-                        # Attach this candidate's own evidence before GM
-                        # arbitration. A side-keyed dictionary would overwrite
-                        # evidence when multiple LONG or SHORT candidates exist.
+                        candidate_side = getattr(candidate, "side", None)
+                        candidate_symbol = getattr(candidate, "symbol", symbol)
+                        candidate_method = getattr(candidate, "method", None)
+                        candidate_rr = getattr(candidate, "rr_to_tp1", 0.0)
+                        liquidation = _liquidation_context_score(
+                            candidate_side, blockmetric_data)
                         candidate._provider_context = {
-                            "score_adjustment": combined_adjustment,
-                            "funding": funding,
+                            "score_adjustment": liquidation["score_adjustment"],
                             "liquidation": liquidation,
-                            "consensus": consensus,
                         }
                         candidate_scores.append({
-                            "symbol": candidate_data.get("symbol", symbol),
-                            "side": side,
-                            "method": candidate_data.get("method"),
-                            "technical_rr": getattr(candidate, "rr_to_tp1", candidate_data.get("rr_to_tp1", 0.0)),
-                            "funding_context": funding,
+                            "symbol": candidate_symbol,
+                            "side": candidate_side,
+                            "method": candidate_method,
+                            "technical_rr": candidate_rr,
                             "liquidation_context": liquidation,
-                            "cross_provider_consensus": consensus,
-                            "ranking_adjustment": combined_adjustment,
+                            "ranking_adjustment": liquidation["score_adjustment"],
                         })
-                    candidate_scores.sort(key=lambda item: (item["ranking_adjustment"], item["technical_rr"]), reverse=True)
+                    candidate_scores.sort(
+                        key=lambda item: (
+                            item["ranking_adjustment"], item["technical_rr"]),
+                        reverse=True)
                     arbitration = getattr(self, "general_manager", GeneralManager()).assess(
                         candidates, timeframe_context
                     )
@@ -1155,69 +1097,37 @@ class KingsManager:
                 "timeframes": context,
                 "role": "CONTEXT_ONLY_4H_REMAINS_SETUP_TIMEFRAME"}
 
-    async def _external_market_context(self, symbol, _legacy_snapshot=None):
-        """Collect optional read-only context; never suppress the core BloFin scan."""
+    async def _external_market_context(self, symbol):
+        """Collect optional Blockmetric context without affecting core scans."""
         result = {
             "symbol": symbol,
             "sources": {},
             "scoring_effect": "CORROBORATION_ONLY_NOT_A_SIGNAL_TRIGGER",
         }
-        bingx = getattr(self, "bingx", None)
-        if bingx is not None:
-            try:
-                premium, interest = await asyncio.gather(
-                    bingx.premium_index(symbol), bingx.open_interest(symbol)
-                )
-                premium_data = premium.get("data")
-                interest_data = interest.get("data")
-                if not isinstance(premium_data, (dict, list)) or not isinstance(interest_data, (dict, list)):
-                    raise ValueError("BingX market context has an unexpected data envelope.")
-                premium_row = premium_data[0] if isinstance(premium_data, list) and premium_data else premium_data
-                interest_row = interest_data[0] if isinstance(interest_data, list) and interest_data else interest_data
-                if not isinstance(premium_row, dict) or not isinstance(interest_row, dict):
-                    raise ValueError("BingX returned empty or malformed market rows.")
-                expected_bingx_symbol = symbol.replace("USDT", "-USDT")
-                if premium_row.get("symbol") not in (None, expected_bingx_symbol) or interest_row.get("symbol") != expected_bingx_symbol:
-                    raise ValueError("BingX returned a symbol mismatch.")
-                try:
-                    oi_value = float(interest_row.get("openInterest"))
-                    oi_time = int(interest_row.get("time"))
-                except (TypeError, ValueError):
-                    raise ValueError("BingX open-interest value or timestamp is invalid.")
-                oi_age = (time.time() * 1000 - oi_time) / 1000
-                if (not math.isfinite(oi_value) or oi_value <= 0 or oi_age < -30
-                        or oi_age > settings.external_intelligence_max_age_seconds):
-                    raise ValueError("BingX open-interest data is stale or invalid.")
-                result["sources"]["bingx"] = {
-                    "status": "RESPONSE_VALIDATED",
-                    "premium_index": premium_data,
-                    "open_interest": {"symbol": expected_bingx_symbol, "open_interest": oi_value,
-                                      "time": oi_time, "age_seconds": round(oi_age, 1)},
-                    "received_at": utc_now(),
-                }
-            except Exception as exc:
-                result["sources"]["bingx"] = {
-                    "status": "UNAVAILABLE",
-                    "error": type(exc).__name__,
-                }
-                log.warning("BingX context unavailable for %s (%s).", symbol, type(exc).__name__)
         blockmetric = getattr(self, "blockmetric", None)
-        if blockmetric is not None:
-            try:
-                raw = await blockmetric.liquidation_summary(hours=24, coin=symbol.replace("USDT", ""))
-                normalized = normalize_blockmetric_summary(
-                    raw, symbol=symbol,
-                    max_age_seconds=settings.external_intelligence_max_age_seconds * 3,
-                )
-                result["sources"]["blockmetric"] = {
-                    "status": "RESPONSE_VALIDATED", "data": normalized,
-                    "received_at": utc_now(),
-                }
-            except Exception as exc:
-                result["sources"]["blockmetric"] = {
-                    "status": "UNAVAILABLE_OR_UNMAPPED", "error": type(exc).__name__,
-                }
-                log.warning("Blockmetric context unavailable for %s (%s).", symbol, type(exc).__name__)
+        if blockmetric is None:
+            return result
+        try:
+            raw = await blockmetric.liquidation_summary(
+                hours=24, coin=symbol.replace("USDT", ""))
+            normalized = normalize_blockmetric_summary(
+                raw,
+                symbol=symbol,
+                max_age_seconds=settings.external_intelligence_max_age_seconds * 3,
+            )
+            result["sources"]["blockmetric"] = {
+                "status": "RESPONSE_VALIDATED",
+                "data": normalized,
+                "received_at": utc_now(),
+            }
+        except Exception as exc:
+            result["sources"]["blockmetric"] = {
+                "status": "UNAVAILABLE_OR_UNMAPPED",
+                "error": type(exc).__name__,
+            }
+            log.warning(
+                "Blockmetric context unavailable for %s (%s).",
+                symbol, type(exc).__name__)
         return result
 
     @staticmethod
@@ -1454,10 +1364,9 @@ class KingsManager:
             try:
                 await self.client.close()
             finally:
-                for provider in (getattr(self, "blockmetric", None), getattr(self, "bingx", None)):
-                    if provider is not None:
-                        try:
-                            await provider.close()
-                        except Exception:
-                            log.exception("Optional provider shutdown failed.")
+                if getattr(self, "blockmetric", None) is not None:
+                    try:
+                        await self.blockmetric.close()
+                    except Exception:
+                        log.exception("Blockmetric shutdown failed.")
                 self.store.close()

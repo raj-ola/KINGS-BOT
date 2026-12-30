@@ -1,4 +1,5 @@
-"""Optional external intelligence provider adapters."""
-from .providers import BlockmetricClient, BingXSwapClient, ProviderError
+"""Approved optional KINGS integrations."""
 
-__all__ = ["BlockmetricClient", "BingXSwapClient", "ProviderError"]
+from .providers import BlockmetricClient, ProviderError, normalize_blockmetric_summary
+
+__all__ = ["BlockmetricClient", "ProviderError", "normalize_blockmetric_summary"]

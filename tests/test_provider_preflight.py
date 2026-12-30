@@ -15,11 +15,10 @@ class FakeBlofin:
         return None
 
 
-def test_preflight_always_checks_core_blofin_and_optional_disabled(monkeypatch, capsys):
+def test_preflight_checks_core_blofin_and_blockmetric_disabled(monkeypatch, capsys):
     monkeypatch.setattr(preflight, "BlofinFuturesClient", FakeBlofin)
     monkeypatch.setattr(preflight, "SYMBOLS", ("NEARUSDT",))
     monkeypatch.setattr(preflight.settings, "blockmetric_enabled", False)
-    monkeypatch.setattr(preflight.settings, "bingx_enabled", False)
     result = asyncio.run(preflight.main())
     output = capsys.readouterr().out
     assert result == 0
@@ -32,7 +31,6 @@ def test_preflight_sends_telegram_only_when_explicitly_requested(monkeypatch, ca
     monkeypatch.setattr(preflight, "BlofinFuturesClient", FakeBlofin)
     monkeypatch.setattr(preflight, "SYMBOLS", ("NEARUSDT",))
     monkeypatch.setattr(preflight.settings, "blockmetric_enabled", False)
-    monkeypatch.setattr(preflight.settings, "bingx_enabled", False)
     monkeypatch.setattr(preflight.settings, "telegram_bot_token", "test-token")
     monkeypatch.setattr(preflight.settings, "telegram_chat_id", "test-chat")
     sent = []
