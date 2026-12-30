@@ -166,6 +166,7 @@ class KingsManager:
             "consecutive_failures": 0,
             "signals_published": 0,
             "lifecycle_published": 0,
+            "edge_published": 0,
         }
         if settings.peir_enabled:
             try:
@@ -203,6 +204,7 @@ class KingsManager:
             "consecutive_failures": 0,
             "signals_published": 0,
             "lifecycle_published": 0,
+            "edge_published": 0,
         }
         return {
             "status": state.get("status", "DISABLED"),
@@ -213,6 +215,7 @@ class KingsManager:
             "consecutive_failures": state.get("consecutive_failures", 0),
             "signals_published": state.get("signals_published", 0),
             "lifecycle_published": state.get("lifecycle_published", 0),
+            "edge_published": state.get("edge_published", 0),
             "note": "Authenticated paper-signal intake only; no exchange execution.",
         }
 
@@ -432,6 +435,54 @@ class KingsManager:
             self._record_peir_failure(exc)
             summary["peir"]["failures"] += 1
             log.warning("PEIR lifecycle publication failed: %s", type(exc).__name__)
+
+    def _peir_edge_payload(self, measured_at):
+        performance = self.store.performance()
+        safe_started = "".join(
+            char for char in str(measured_at)
+            if char.isalnum() or char in "_.:-"
+        )
+        closed_trades = int(performance.get("trades") or 0)
+        realized_pnl = performance.get("realized_pnl") if closed_trades else None
+        raw_win_rate = performance.get("win_rate")
+        win_rate = None
+        if raw_win_rate is not None:
+            try:
+                win_rate = max(0.0, min(1.0, float(raw_win_rate) / 100.0))
+            except (TypeError, ValueError):
+                win_rate = None
+        return {
+            "snapshot_id": f"kings:edge:{safe_started}"[:128],
+            "edge_id": "kings-edge",
+            "edge_version": "kings-edge.v1",
+            "measured_at": str(measured_at),
+            "sample_count": int(performance.get("opportunities") or 0),
+            "closed_trades": closed_trades,
+            "realized_pnl": realized_pnl,
+            "unrealized_pnl": None,
+            "win_rate": win_rate,
+            "max_drawdown": None,
+            "profit_factor": None,
+            "status": "NOT_VERIFIED",
+            "deployment_status": "PAPER",
+            "source": "BOT_ATTESTED",
+            "strategy_ref": "KINGS",
+            "notes": "Bot-derived paper snapshot; independent review and provider fill verification remain open.",
+        }
+
+    async def _publish_peir_edge_snapshot(self, measured_at, summary):
+        publisher = getattr(self, "peir", None)
+        if publisher is None or not callable(getattr(publisher, "send_edge_performance", None)):
+            return
+        try:
+            payload = self._peir_edge_payload(measured_at)
+            await asyncio.to_thread(publisher.send_edge_performance, payload)
+            self._record_peir_success("edge")
+            summary["peir"]["edge_published"] += 1
+        except Exception as exc:
+            self._record_peir_failure(exc)
+            summary["peir"]["failures"] += 1
+            log.warning("PEIR edge snapshot publication failed: %s", type(exc).__name__)
 
     async def _on_market_event(self, event):
         """Observe live exchange prices; touches never imply an executed order."""
@@ -739,6 +790,7 @@ class KingsManager:
                 "status": self.peir_health()["status"],
                 "signals_published": 0,
                 "lifecycle_published": 0,
+                "edge_published": 0,
                 "failures": 0,
             },
             "errors": [],
@@ -1001,6 +1053,7 @@ class KingsManager:
 
             await self._manage_open_trades()
             await self._publish_peir_lifecycle(started, summary)
+            await self._publish_peir_edge_snapshot(started, summary)
 
             status = "PARTIAL" if summary["errors"] else "OK"
 

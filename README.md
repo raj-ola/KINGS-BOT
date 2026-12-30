@@ -98,6 +98,13 @@ zone. The exact `entry_low` and `entry_high` remain in metadata, along with the
 KINGS method, lifecycle generation, revision, and source candle. This is a
 transport mapping only; it does not change KINGS strategy decisions.
 
+When the publisher is enabled, each completed scan also sends one
+bot-attested KINGS edge snapshot to `/v1/edge-performance`. The snapshot is
+explicitly `NOT_VERIFIED` and `PAPER`; it reports only database-derived
+performance, never rewrites strategy rules, and never enables exchange order
+execution. Independent review and provider-confirmed fill evidence remain
+required before any edge result can be treated as verified.
+
 ## API
 
 - `GET /live` — process liveness.

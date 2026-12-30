@@ -40,6 +40,15 @@ FORBIDDEN_SIGNAL_KEYS = frozenset({
 LIFECYCLE_REQUIRED_KEYS = frozenset({
     "contract_version", "source_bot", "snapshot_id", "observed_at", "signals",
 })
+EDGE_REQUIRED_KEYS = frozenset({
+    "snapshot_id", "edge_id", "edge_version", "measured_at", "sample_count",
+    "closed_trades", "realized_pnl", "unrealized_pnl", "win_rate",
+    "max_drawdown", "profit_factor", "status", "deployment_status", "source",
+})
+EDGE_ALLOWED_KEYS = EDGE_REQUIRED_KEYS | frozenset({
+    "strategy_ref", "git_repo", "git_ref", "git_commit", "artifact_digest",
+    "period_start", "period_end", "rollback_ref", "notes",
+})
 
 
 class PeirClientError(Exception):
@@ -279,6 +288,30 @@ class PeirClient:
         if not isinstance(payload.get("signals"), list) or len(payload["signals"]) > 128:
             raise PeirClientPayloadError("lifecycle.signals_invalid")
 
+    @staticmethod
+    def _validate_edge(payload: Mapping[str, Any]) -> None:
+        if not isinstance(payload, dict):
+            raise PeirClientPayloadError("edge.must_be_object")
+        if set(payload).difference(EDGE_ALLOWED_KEYS):
+            raise PeirClientPayloadError("edge.unknown_field")
+        if EDGE_REQUIRED_KEYS.difference(payload):
+            raise PeirClientPayloadError("edge.missing_field")
+        if any(not isinstance(payload.get(key), str) or not payload[key]
+               for key in ("snapshot_id", "edge_id", "edge_version", "measured_at",
+                           "status", "deployment_status", "source")):
+            raise PeirClientPayloadError("edge.identity_or_status_invalid")
+        for key in ("sample_count", "closed_trades"):
+            value = payload.get(key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise PeirClientPayloadError("edge.count_invalid")
+        if payload.get("source") != "BOT_ATTESTED":
+            raise PeirClientPayloadError("edge.source_invalid")
+        if payload.get("deployment_status") not in {
+                "DEPLOYED", "PAPER", "NOT_DEPLOYED", "ROLLBACK_READY", "UNKNOWN"}:
+            raise PeirClientPayloadError("edge.deployment_status_invalid")
+        if payload.get("status") not in {"VERIFIED", "NOT_VERIFIED", "DEGRADED", "FAILED"}:
+            raise PeirClientPayloadError("edge.status_invalid")
+
     def send_signal(self, payload: Mapping[str, Any]) -> PeirClientResult:
         self._validate_signal(payload)
         body = self._canonical_payload(payload)
@@ -297,4 +330,15 @@ class PeirClient:
         ).hexdigest()
         return self._request(
             "POST", "/v1/lifecycle", body, idempotency_key=idempotency_key
+        )
+
+    def send_edge_performance(self, payload: Mapping[str, Any]) -> PeirClientResult:
+        """Publish one bot-attested, paper-only edge snapshot to PEIR."""
+        self._validate_edge(payload)
+        body = self._canonical_payload(payload)
+        idempotency_key = hashlib.sha256(
+            f"KINGS:edge:{payload['snapshot_id']}".encode("utf-8")
+        ).hexdigest()
+        return self._request(
+            "POST", "/v1/edge-performance", body, idempotency_key=idempotency_key
         )

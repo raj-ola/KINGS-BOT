@@ -47,6 +47,25 @@ def lifecycle_payload():
     }
 
 
+def edge_payload():
+    return {
+        "snapshot_id": "kings:edge:1",
+        "edge_id": "kings-edge",
+        "edge_version": "kings-edge.v1",
+        "measured_at": datetime.now(timezone.utc).isoformat(),
+        "sample_count": 4,
+        "closed_trades": 2,
+        "realized_pnl": "1.25",
+        "unrealized_pnl": None,
+        "win_rate": "0.5",
+        "max_drawdown": None,
+        "profit_factor": None,
+        "status": "NOT_VERIFIED",
+        "deployment_status": "PAPER",
+        "source": "BOT_ATTESTED",
+    }
+
+
 class FakeTransport:
     def __init__(self, responses=None, errors=None):
         self.responses = list(responses or [])
@@ -98,6 +117,27 @@ def test_lifecycle_uses_stable_snapshot_idempotency_key():
         b"KINGS:lifecycle:kings:lifecycle:1"
     ).hexdigest()
     assert headers["Idempotency-Key"] == expected
+
+
+def test_edge_snapshot_uses_authenticated_paper_contract_and_idempotency():
+    transport = FakeTransport()
+    result = make_client(transport).send_edge_performance(edge_payload())
+
+    assert result.status == 202
+    method, url, _, headers, _ = transport.calls[0]
+    assert (method, url) == ("POST", "http://127.0.0.1:8185/v1/edge-performance")
+    assert headers["Idempotency-Key"] == hashlib.sha256(
+        b"KINGS:edge:kings:edge:1"
+    ).hexdigest()
+
+
+def test_edge_snapshot_rejects_non_attested_deployment_before_transport():
+    transport = FakeTransport()
+    payload = edge_payload()
+    payload["deployment_status"] = "LIVE"
+    with pytest.raises(PeirClientPayloadError):
+        make_client(transport).send_edge_performance(payload)
+    assert transport.calls == []
 
 
 def test_retry_budget_is_bounded_and_nonce_changes():
@@ -175,6 +215,21 @@ def test_kings_lifecycle_mapping_is_complete_and_excludes_superseded():
     assert len(payload["signals"]) == 1
     assert payload["signals"][0]["signal_id"] == "kings:8:g1:r1"
     assert payload["signals"][0]["current_price"] == 89.5
+
+
+def test_kings_edge_mapping_is_explicitly_unverified_and_paper_only():
+    manager = KingsManager.__new__(KingsManager)
+    manager.store = SimpleNamespace(performance=lambda: {
+        "opportunities": 7, "trades": 2, "realized_pnl": 1.25, "win_rate": 50.0,
+    })
+    payload = manager._peir_edge_payload("2026-12-29T14:00:00+00:00")
+
+    assert payload["snapshot_id"] == "kings:edge:2026-12-29T14:00:00+00:00"
+    assert payload["sample_count"] == 7
+    assert payload["closed_trades"] == 2
+    assert payload["win_rate"] == 0.5
+    assert payload["status"] == "NOT_VERIFIED"
+    assert payload["deployment_status"] == "PAPER"
 
 
 def test_kings_lifecycle_filters_signal_revisions_not_registered_with_peir():
