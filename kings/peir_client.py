@@ -255,6 +255,11 @@ class PeirClient:
             ) from last_transport
         raise PeirClientTransportError("transport.exhausted")
 
+    def probe(self) -> PeirClientResult:
+        """Verify the PEIR origin before publishing any bot envelope."""
+        return self._request(
+            "GET", "/health", b"", idempotency_key="KINGS:peir-health-probe")
+
     @staticmethod
     def _canonical_payload(payload: Mapping[str, Any]) -> bytes:
         return json.dumps(

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kings.manager import KingsManager
+from kings.manager import KingsManager, fmt_candidate
 from kings.peir_client import (
     PeirClient,
     PeirClientConfigError,
@@ -104,6 +104,34 @@ def test_signal_hmac_binds_body_target_and_stable_idempotency_key():
     assert headers["X-PEIR-Signature"] == hmac.new(
         SECRET.encode(), canonical, hashlib.sha256
     ).hexdigest()
+
+
+def test_probe_checks_peir_health_origin_before_handoff():
+    transport = FakeTransport(responses=[SimpleNamespace(
+        status=200, body=b'{"status":"ok"}'
+    )])
+
+    result = make_client(transport).probe()
+
+    assert result.status == 200
+    assert transport.calls[0][0:2] == (
+        "GET", "http://127.0.0.1:8185/health"
+    )
+
+
+def test_enabled_candidate_label_describes_authenticated_peir_execution(monkeypatch):
+    monkeypatch.setattr("kings.manager.settings.peir_enabled", True)
+    candidate = SimpleNamespace(
+        symbol="NEARUSDT", side="LONG", method="BREAKOUT_RETEST",
+        grade="A", entry_low=99.0, entry_high=101.0, setup_level=100.0,
+        stop=95.0, targets=[105.0, 110.0], rr_to_tp1=1.8,
+        rationale="validated setup", status="ACTIONABLE_SIGNAL",
+    )
+
+    message = fmt_candidate(candidate)
+
+    assert "Execution delegated to authenticated PEIR" in message
+    assert "Manual execution only" not in message
 
 
 def test_lifecycle_uses_stable_snapshot_idempotency_key():

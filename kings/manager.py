@@ -61,7 +61,10 @@ def fmt_candidate(
             f"(adjustment {consensus.get('ranking_adjustment', 0)})\n"
         )
 
-    message += "Manual execution only; no order was placed."
+    if settings.peir_enabled:
+        message += "Execution delegated to authenticated PEIR; provider execution and lifecycle state are PEIR-owned."
+    else:
+        message += "Observation-only mode; no provider order was placed."
 
     if liquidity is not None:
         message += (
@@ -160,6 +163,7 @@ class KingsManager:
         self._peir_signal_ids = set()
         self._peir_state = {
             "status": "DISABLED",
+            "endpoint_ready": False,
             "last_success_at": None,
             "last_failure_at": None,
             "last_error": None,
@@ -184,6 +188,20 @@ class KingsManager:
                     "PEIR publisher disabled due to configuration error: %s",
                     type(exc).__name__,
                 )
+
+    def _probe_peir(self) -> bool:
+        publisher = getattr(self, "peir", None)
+        if publisher is None or not callable(getattr(publisher, "probe", None)):
+            return False
+        try:
+            publisher.probe()
+        except Exception as exc:
+            self._record_peir_failure(exc)
+            self._peir_state["endpoint_ready"] = False
+            return False
+        self._peir_state["endpoint_ready"] = True
+        self._record_peir_success("health")
+        return True
 
     def market_monitor_health(self):
         state = getattr(self, "market_monitor", {}) or {}
@@ -210,6 +228,7 @@ class KingsManager:
         return {
             "status": state.get("status", "DISABLED"),
             "enabled": bool(getattr(self, "peir", None)),
+            "endpoint_ready": bool(state.get("endpoint_ready", False)),
             "last_success_at": state.get("last_success_at"),
             "last_failure_at": state.get("last_failure_at"),
             "last_error": state.get("last_error"),
@@ -417,6 +436,9 @@ class KingsManager:
         publisher = getattr(self, "peir", None)
         if publisher is None:
             return
+        if self._peir_state.get("endpoint_ready", True) is False and not self._probe_peir():
+            summary["peir"]["failures"] += 1
+            return
         try:
             payload = self._peir_signal_payload(candidate, outcome)
             await asyncio.to_thread(publisher.send_signal, payload)
@@ -431,6 +453,9 @@ class KingsManager:
     async def _publish_peir_lifecycle(self, started, summary):
         publisher = getattr(self, "peir", None)
         if publisher is None:
+            return
+        if self._peir_state.get("endpoint_ready", True) is False and not self._probe_peir():
+            summary["peir"]["failures"] += 1
             return
         try:
             payload = self._peir_lifecycle_payload(started, summary)
@@ -481,6 +506,9 @@ class KingsManager:
     async def _publish_peir_edge_snapshot(self, measured_at, summary):
         publisher = getattr(self, "peir", None)
         if publisher is None or not callable(getattr(publisher, "send_edge_performance", None)):
+            return
+        if self._peir_state.get("endpoint_ready", True) is False and not self._probe_peir():
+            summary["peir"]["failures"] += 1
             return
         try:
             payload = self._peir_edge_payload(measured_at)
@@ -582,6 +610,8 @@ class KingsManager:
             await self.orderbook.start()
             self.orderbook_started = True
             self.orderbook_start_error = None
+            if getattr(self, "peir", None) is not None:
+                self._probe_peir()
             await self._bootstrap_peir_signals()
             return True
 

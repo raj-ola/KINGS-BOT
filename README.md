@@ -14,7 +14,9 @@ KINGS is an independent signal-generation and trade-management service for **NEA
 - Tracks MFE, giveback and remaining target runway when price observations are available.
 - Sends Telegram notifications when configured.
 - Exposes a small authenticated HTTP API, liveness endpoint and scan-readiness endpoint.
-- **Never places, modifies or cancels exchange orders.** Execution remains manual.
+- Does not make direct provider order calls. When the PEIR publisher is enabled,
+  authenticated signals are delegated to PEIR, which owns provider execution,
+  protection and lifecycle reconciliation.
 
 ## Important strategy boundary
 
@@ -22,7 +24,29 @@ This is a deterministic, rules-based reconstruction from the KINGS requirements 
 
 ## Local verification
 
-Install the reproducible development/test set with `python -m pip install -r requirements-dev.txt`, then run `python -m pytest -q`. The test suite covers the authenticated PEIR publisher and the independent KINGS runtime. KINGS never places exchange orders itself; when its PEIR publisher is enabled, PEIR owns configured provider execution.
+Install the reproducible development/test set with `python -m pip install -r requirements-dev.txt`, then run `python -m pytest -q`. The test suite covers the authenticated PEIR publisher and the independent KINGS runtime. KINGS never makes provider order calls itself; when its PEIR publisher is enabled, PEIR owns configured provider execution.
+
+### Local supervised deployment
+
+From the PEIR repository, start PEIR first so the shared private Docker
+network exists. Then, from this KINGS repository, run the checked-in local
+supervisor:
+
+```text
+# PEIR repository
+docker compose up -d --build peir
+
+# KINGS repository
+docker compose -f compose.local.yaml up -d --build kings
+docker compose -f compose.local.yaml ps
+```
+
+The service is loopback-only at `http://127.0.0.1:8080`. Verify `/live`, then
+wait for `/ready` and `/health` to return HTTP 200. Do not launch a second
+manual Uvicorn process; the compose service has restart policy, resource caps,
+an init process, a healthcheck, and the authenticated PEIR network route. Stop
+it with `docker compose -f compose.local.yaml stop kings`; the `./data` bind
+mount preserves the local KINGS database and logs.
 
 ## Oracle Cloud VM deployment
 
@@ -30,7 +54,7 @@ KINGS is packaged as a Docker service. For the Oracle VM deployment, use a persi
 
 1. Back up any existing KINGS SQLite database and current deployment directory before replacing code.
 2. Copy this project to the Oracle VM and create a root-readable, owner-restricted environment file (for example `/opt/kings/.env`, mode `600`). Do not commit or paste secrets into source files.
-3. Configure the environment variables below. Keep `KINGS_MODE=observe`; KINGS has no exchange order-execution implementation in any mode. Configure the authenticated PEIR handoff separately when automatic PEIR execution is approved.
+3. Configure the environment variables below. Keep `KINGS_MODE=observe` as the strategy observation marker; KINGS has no direct exchange order-execution implementation. Configure the authenticated PEIR handoff separately when automatic PEIR execution is approved.
 4. Build the image: `docker build -t kings:v1.2 .`
 5. Create a persistent volume only if one does not already exist: `docker volume create kings-data`.
 6. Start the service with the existing persistent volume: `docker run -d --name kings --restart unless-stopped --env-file /opt/kings/.env --mount source=kings-data,target=/data -p 127.0.0.1:8080:8080 kings:v1.2`.
@@ -95,7 +119,7 @@ signal/snapshot idempotency keys. PEIR publication failure is visible in
 `/health`. PEIR decides whether an accepted signal is execution-ready and, when
 its configured provider route is enabled, submits and monitors provider orders.
 A market-price observation is never converted into an order by KINGS.
-At startup, KINGS idempotently registers current active/watch signal revisions
+At startup, KINGS first probes PEIR `/health`, then idempotently registers current active/watch signal revisions
 and includes only successfully registered revisions in lifecycle snapshots. This
 keeps a fresh PEIR ledger from being blocked by unrelated legacy KINGS rows.
 

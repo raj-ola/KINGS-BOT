@@ -1,0 +1,46 @@
+services:
+  kings:
+    build: .
+    image: kings:local
+    container_name: kings
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      KINGS_DB_PATH: /data/kings.sqlite3
+      PEIR_BASE_URL: http://peir:8185
+      PEIR_HMAC_SECRET_FILE: /run/secrets/peir_hmac
+      PEIR_ENABLED: "1"
+    secrets:
+      - peir_hmac
+    networks:
+      - peir-local
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/data
+    mem_limit: 384m
+    cpus: 0.50
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=4)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+
+networks:
+  peir-local:
+    external: true
+    name: peir-local
+
+secrets:
+  peir_hmac:
+    file: "${PEIR_HMAC_SECRET_FILE:?PEIR_HMAC_SECRET_FILE must identify the protected PEIR HMAC file}"
