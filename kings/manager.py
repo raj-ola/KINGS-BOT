@@ -206,6 +206,7 @@ class KingsManager:
             "lifecycle_published": 0,
             "edge_published": 0,
         }
+        delegated = bool(getattr(self, "peir", None))
         return {
             "status": state.get("status", "DISABLED"),
             "enabled": bool(getattr(self, "peir", None)),
@@ -216,7 +217,12 @@ class KingsManager:
             "signals_published": state.get("signals_published", 0),
             "lifecycle_published": state.get("lifecycle_published", 0),
             "edge_published": state.get("edge_published", 0),
-            "note": "Authenticated paper-signal intake only; no exchange execution.",
+            "note": (
+                "Authenticated KINGS signals are delegated to PEIR; provider execution "
+                "and lifecycle management remain PEIR responsibilities."
+                if delegated else
+                "PEIR publisher is disabled; KINGS does not place exchange orders."
+            ),
         }
 
     def _record_peir_success(self, kind):
@@ -438,10 +444,12 @@ class KingsManager:
 
     def _peir_edge_payload(self, measured_at):
         performance = self.store.performance()
-        # ISO-8601 timestamps already satisfy PEIR's bounded identifier
-        # contract, including the UTC offset separator. Preserve the exact
-        # timestamp so edge snapshots remain stable and auditable.
-        safe_started = str(measured_at)
+        # Keep the timestamp readable and deterministic while normalizing
+        # characters outside PEIR's bounded identifier contract (notably the
+        # ISO-8601 UTC-offset ``+`` separator).
+        safe_started = "".join(
+            char if char.isalnum() or char in "_.:-" else "_"
+            for char in str(measured_at))
         closed_trades = int(performance.get("trades") or 0)
         realized_pnl = performance.get("realized_pnl") if closed_trades else None
         raw_win_rate = performance.get("win_rate")

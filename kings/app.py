@@ -212,7 +212,7 @@ async def root():
         "symbols": SYMBOLS,
         "timeframe": "4h completed candles",
         "schedule_seconds": settings.scan_interval_seconds,
-        "execution": "manual_only",
+        "execution": "peir_delegated" if manager.peir is not None else "manual_only",
     }
 
 

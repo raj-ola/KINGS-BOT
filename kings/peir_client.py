@@ -1,9 +1,9 @@
-"""Bounded, paper-only KINGS publisher for the PEIR intake contract.
+"""Bounded KINGS publisher for the PEIR intake contract.
 
 This module sends already-created KINGS signal and lifecycle envelopes. It
 does not generate signals, read credentials from exchange providers, or place
-orders. PEIR remains a separate service and validates the complete contract at
-its authenticated boundary.
+orders. PEIR remains a separate service, validates the complete contract at its
+authenticated boundary, and owns any configured provider execution.
 """
 
 from __future__ import annotations
@@ -134,7 +134,7 @@ def _urllib_transport(
 
 
 class PeirClient:
-    """Send bounded, authenticated, paper-only KINGS envelopes to PEIR."""
+    """Send bounded, authenticated KINGS envelopes to PEIR."""
 
     def __init__(
         self,
@@ -333,7 +333,7 @@ class PeirClient:
         )
 
     def send_edge_performance(self, payload: Mapping[str, Any]) -> PeirClientResult:
-        """Publish one bot-attested, paper-only edge snapshot to PEIR."""
+        """Publish one bot-attested KINGS edge snapshot to PEIR."""
         self._validate_edge(payload)
         body = self._canonical_payload(payload)
         idempotency_key = hashlib.sha256(

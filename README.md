@@ -22,7 +22,7 @@ This is a deterministic, rules-based reconstruction from the KINGS requirements 
 
 ## Local verification
 
-Install the reproducible development/test set with `python -m pip install -r requirements-dev.txt`, then run `python -m pytest -q`. The test suite covers the PEIR paper publisher and the independent KINGS runtime; KINGS itself remains manual-only and does not place exchange orders.
+Install the reproducible development/test set with `python -m pip install -r requirements-dev.txt`, then run `python -m pytest -q`. The test suite covers the authenticated PEIR publisher and the independent KINGS runtime. KINGS never places exchange orders itself; when its PEIR publisher is enabled, PEIR owns configured provider execution.
 
 ## Oracle Cloud VM deployment
 
@@ -30,7 +30,7 @@ KINGS is packaged as a Docker service. For the Oracle VM deployment, use a persi
 
 1. Back up any existing KINGS SQLite database and current deployment directory before replacing code.
 2. Copy this project to the Oracle VM and create a root-readable, owner-restricted environment file (for example `/opt/kings/.env`, mode `600`). Do not commit or paste secrets into source files.
-3. Configure the environment variables below. Keep `KINGS_MODE=observe`; the application has no exchange order-execution implementation in any mode.
+3. Configure the environment variables below. Keep `KINGS_MODE=observe`; KINGS has no exchange order-execution implementation in any mode. Configure the authenticated PEIR handoff separately when automatic PEIR execution is approved.
 4. Build the image: `docker build -t kings:v1.2 .`
 5. Create a persistent volume only if one does not already exist: `docker volume create kings-data`.
 6. Start the service with the existing persistent volume: `docker run -d --name kings --restart unless-stopped --env-file /opt/kings/.env --mount source=kings-data,target=/data -p 127.0.0.1:8080:8080 kings:v1.2`.
@@ -66,15 +66,15 @@ Recommended variables:
 | `PEIR_TIMEOUT_SECONDS` | No | `3` |
 | `PEIR_MAX_RETRIES` | No | `2` |
 
-`KINGS_MODE=observe` is the deployment marker. The application has no exchange order-placement implementation or execution-mode switch; it never sends orders to BloFin in any mode.
+`KINGS_MODE=observe` is the deployment marker. The application has no exchange order-placement implementation or execution-mode switch; it never sends orders to BloFin. Automatic execution, when enabled, is delegated to PEIR through the authenticated publisher boundary.
 
 ### BloFin Demo market-data boundary
 
 The current KINGS adapter uses BloFin's public Demo REST and WebSocket market
 data only. Public market data does not require API credentials. The supplied
 `KINGS-BLOFIN-DEMO.env` file remains outside this repository and is not loaded
-or transmitted by the current observe-only code because no private account or
-order endpoint is implemented.
+or transmitted by KINGS. The separate PEIR service owns the protected BloFin
+Demo account and order path.
 
 ```text
 python scripts/provider_preflight.py
@@ -84,15 +84,17 @@ This performs a read-only price and completed-candle check for both KINGS
 symbols. It does not enable execution and does not place, amend, cancel,
 transfer or withdraw anything.
 
-### PEIR paper-signal handoff
+### PEIR execution handoff
 
 The optional PEIR publisher is disabled unless `PEIR_ENABLED=1`. When enabled,
-KINGS sends only its already-created paper signal envelopes and complete signal
+KINGS sends only its already-created signal envelopes and complete signal
 lifecycle snapshots to the authenticated PEIR intake. The HMAC secret is read
 from the protected file named by `PEIR_HMAC_SECRET_FILE`; it is never logged or
 stored in the repository. The publisher uses bounded retries and stable
 signal/snapshot idempotency keys. PEIR publication failure is visible in
-`/health` and does not convert a market-price observation into an order.
+`/health`. PEIR decides whether an accepted signal is execution-ready and, when
+its configured provider route is enabled, submits and monitors provider orders.
+A market-price observation is never converted into an order by KINGS.
 At startup, KINGS idempotently registers current active/watch signal revisions
 and includes only successfully registered revisions in lifecycle snapshots. This
 keeps a fresh PEIR ledger from being blocked by unrelated legacy KINGS rows.
@@ -105,9 +107,9 @@ transport mapping only; it does not change KINGS strategy decisions.
 When the publisher is enabled, each completed scan also sends one
 bot-attested KINGS edge snapshot to `/v1/edge-performance`. The snapshot is
 explicitly `NOT_VERIFIED` and `PAPER`; it reports only database-derived
-performance, never rewrites strategy rules, and never enables exchange order
-execution. Independent review and provider-confirmed fill evidence remain
-required before any edge result can be treated as verified.
+performance and never rewrites strategy rules. Independent review and
+provider-confirmed fill evidence remain required before any edge result can be
+treated as verified.
 
 ## API
 

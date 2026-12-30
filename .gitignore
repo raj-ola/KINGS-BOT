@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 *.sqlite3
 data/runtime/
+data/*.log
 
 # Local audit and recovery artifacts
 *.backup*

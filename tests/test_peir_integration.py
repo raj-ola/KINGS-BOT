@@ -224,7 +224,7 @@ def test_kings_edge_mapping_is_explicitly_unverified_and_paper_only():
     })
     payload = manager._peir_edge_payload("2026-12-29T14:00:00+00:00")
 
-    assert payload["snapshot_id"] == "kings:edge:2026-12-29T14:00:00+00:00"
+    assert payload["snapshot_id"] == "kings:edge:2026-12-29T14:00:00_00:00"
     assert payload["sample_count"] == 7
     assert payload["closed_trades"] == 2
     assert payload["win_rate"] == 0.5
