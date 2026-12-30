@@ -20,6 +20,10 @@ KINGS is an independent signal-generation and trade-management service for **NEA
 
 This is a deterministic, rules-based reconstruction from the KINGS requirements and history available to ChatGPT. It is not a recovery of a previously existing private source-code repository. The strategy is deliberately transparent and conservative. Its setup grades are rule-based labels, not statistically calibrated win probabilities. Validate it in observation/paper mode before relying on its signals.
 
+## Local verification
+
+Install the reproducible development/test set with `python -m pip install -r requirements-dev.txt`, then run `python -m pytest -q`. The test suite covers the PEIR paper publisher and the independent KINGS runtime; KINGS itself remains manual-only and does not place exchange orders.
+
 ## Oracle Cloud VM deployment
 
 KINGS is packaged as a Docker service. For the Oracle VM deployment, use a persistent Docker volume mounted at `/data`; never store the SQLite database only in the container filesystem.

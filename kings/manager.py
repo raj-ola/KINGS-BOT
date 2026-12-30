@@ -438,10 +438,10 @@ class KingsManager:
 
     def _peir_edge_payload(self, measured_at):
         performance = self.store.performance()
-        safe_started = "".join(
-            char for char in str(measured_at)
-            if char.isalnum() or char in "_.:-"
-        )
+        # ISO-8601 timestamps already satisfy PEIR's bounded identifier
+        # contract, including the UTC offset separator. Preserve the exact
+        # timestamp so edge snapshots remain stable and auditable.
+        safe_started = str(measured_at)
         closed_trades = int(performance.get("trades") or 0)
         realized_pnl = performance.get("realized_pnl") if closed_trades else None
         raw_win_rate = performance.get("win_rate")
