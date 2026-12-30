@@ -11,9 +11,11 @@ services:
       KINGS_DB_PATH: /data/kings.sqlite3
       PEIR_BASE_URL: http://peir:8185
       PEIR_HMAC_SECRET_FILE: /run/secrets/peir_hmac
+      BLOCKMETRIC_API_KEY_FILE: /run/secrets/kings_blockmetric
       PEIR_ENABLED: "1"
     secrets:
       - peir_hmac
+      - kings_blockmetric
     networks:
       - peir-local
     ports:
@@ -44,3 +46,5 @@ networks:
 secrets:
   peir_hmac:
     file: "${PEIR_HMAC_SECRET_FILE:?PEIR_HMAC_SECRET_FILE must identify the protected PEIR HMAC file}"
+  kings_blockmetric:
+    file: "${BLOCKMETRIC_SECRET_FILE:?BLOCKMETRIC_SECRET_FILE must identify the protected Blockmetric env file}"

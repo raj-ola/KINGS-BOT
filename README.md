@@ -231,7 +231,11 @@ disabled by default, validates the documented `longUsd`, `shortUsd` and
 total liquidation volume is meaningful and fresh. Keyless access is disabled
 unless `BLOCKMETRIC_ALLOW_KEYLESS=true`; keyless use requires attribution.
 
-- `BLOCKMETRIC_ENABLED=true` and `BLOCKMETRIC_API_KEY` (server-side secret).
+- `BLOCKMETRIC_ENABLED=true` and either `BLOCKMETRIC_API_KEY` or
+  `BLOCKMETRIC_API_KEY_FILE` (a protected env-style secret file). The file is
+  read only at startup and the key is never copied into the image, source,
+  logs, or container environment. The local supervised Compose route mounts
+  the approved protected file as the `kings_blockmetric` Docker secret.
   The manager requests a coin-filtered 24-hour liquidation summary for each
   allowed symbol. It is corroboration only, never a standalone signal trigger.
 
