@@ -2,8 +2,11 @@
 set -eu
 
 if [ "$(id -u)" -eq 0 ]; then
-    mkdir -p /data
-    chown -R kings:kings /data
+    data_paths="${KINGS_DATA_PATHS:-/data}"
+    for data_path in $data_paths; do
+        mkdir -p "$data_path"
+        chown -R kings:kings "$data_path"
+    done
     exec su -s /bin/sh -c 'exec "$0" "$@"' kings -- "$@"
 fi
 

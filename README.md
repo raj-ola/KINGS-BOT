@@ -136,6 +136,33 @@ Do not infer current exposure from these records. Confirm live positions with th
 
 Never commit `.env`, exchange credentials, Telegram tokens or provider secrets. KINGS uses public Binance market data only. Admin routes require `KINGS_API_TOKEN`. Supply secrets through the Oracle service environment, not source control.
 
+## Independent KINGS Edge Engine
+
+The Edge Engine is a separate observation-only process for KINGS. It reads the
+KINGS SQLite database through a read-only mount and writes only to its own
+evidence database and report volume. It does not import `manager`, `strategy`,
+execution, credential, or deployment code. It cannot place, modify, or cancel
+orders, and its reports never rewrite KINGS rules or risk limits.
+
+The worker runs an immediate pass and then a bounded single-flight pass every
+`KINGS_EDGE_INTERVAL_SECONDS` (default `300`). Failed passes are recorded and
+the worker waits for the next scheduled pass; it does not create retry storms.
+Reports use atomic `edge-refiner-latest.json` and `edge-refiner-latest.md`
+files by default so higher-frequency operation does not create unbounded
+report-file buildup. The append-only `refiner_runs` table retains bounded run
+health history.
+
+Calibration is descriptive and evidence-gated. It keeps confirmed and paper
+outcomes separate, reports sample size, Wilson 95% win-rate bounds, gross R
+expectancy when the source contains enough risk fields, profit factor, maximum
+drawdown, and LONG/SHORT coverage. It does not produce a live probability,
+claim profitability, or change a strategy automatically.
+
+See `EDGE_REFINER_RUNBOOK.md` for the one-shot and separate-container
+deployment commands. The Edge Engine should be deployed only after its image,
+health endpoints, read-only source mount, separate writable volume, and latest
+successful pass have been verified on the target KINGS host.
+
 ## KINGS V1.1 strategy and context expansion (implementation status)
 
 The 4H strategy retains the original first-touch demand/supply and breakout/

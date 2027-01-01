@@ -12,14 +12,15 @@ import hashlib
 import json
 import os
 import sqlite3
+import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-REFINER_VERSION = "1.0.0"
-EVIDENCE_SCHEMA_VERSION = "1.0"
+REFINER_VERSION = "1.1.0"
+EVIDENCE_SCHEMA_VERSION = "1.1"
 APPROVED_SYMBOLS = {"NEARUSDT", "AAVEUSDT"}
 APPROVED_DIRECTIONS = {"LONG", "SHORT"}
 LIFECYCLE_EVENT_TYPES = (
@@ -47,32 +48,42 @@ def utc_now() -> str:
 
 @dataclass(frozen=True)
 class EdgeRefinerConfig:
+    source_db_path: str = "/data/kings.sqlite3"
     evidence_db_path: str = "edge-refiner/evidence.sqlite3"
     report_dir: str = "edge-refiner/reports"
     min_sample_size: int = 30
     stale_after_seconds: int = 90
+    interval_seconds: int = 300
+    run_timeout_seconds: int = 60
+    run_retention_days: int = 30
+    keep_report_history: bool = False
     bot_name: str = "kings-edge-refiner"
 
     @classmethod
     def from_env(cls) -> "EdgeRefinerConfig":
-        def integer(name: str, default: int) -> int:
+        def integer(name: str, default: int, *, minimum: int = 1) -> int:
             try:
                 value = int(os.getenv(name, default))
             except (TypeError, ValueError):
                 raise ValueError(f"{name} must be an integer")
-            return value if value > 0 else raise_value(name)
+            return value if value >= minimum else raise_value(name, minimum)
 
         return cls(
+            source_db_path=os.getenv("KINGS_EDGE_SOURCE_DB", cls.source_db_path),
             evidence_db_path=os.getenv("KINGS_EDGE_EVIDENCE_DB", cls.evidence_db_path),
             report_dir=os.getenv("KINGS_EDGE_REPORT_DIR", cls.report_dir),
             min_sample_size=integer("KINGS_EDGE_MIN_SAMPLE", cls.min_sample_size),
             stale_after_seconds=integer("KINGS_EDGE_STALE_SECONDS", cls.stale_after_seconds),
+            interval_seconds=integer("KINGS_EDGE_INTERVAL_SECONDS", cls.interval_seconds, minimum=30),
+            run_timeout_seconds=integer("KINGS_EDGE_RUN_TIMEOUT_SECONDS", cls.run_timeout_seconds, minimum=5),
+            run_retention_days=integer("KINGS_EDGE_RUN_RETENTION_DAYS", cls.run_retention_days),
+            keep_report_history=os.getenv("KINGS_EDGE_KEEP_REPORT_HISTORY", "false").lower() in {"1", "true", "yes"},
             bot_name=os.getenv("KINGS_EDGE_BOT_NAME", cls.bot_name),
         )
 
 
-def raise_value(name: str) -> int:
-    raise ValueError(f"{name} must be greater than zero")
+def raise_value(name: str, minimum: int = 1) -> int:
+    raise ValueError(f"{name} must be greater than or equal to {minimum}")
 
 
 def _json(value: Any) -> str:
@@ -136,7 +147,7 @@ class EdgeEvidenceStore:
     def __init__(self, path: str | Path, *, stale_after_seconds: int = 90):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(self.path))
+        self.db = sqlite3.connect(str(self.path), check_same_thread=False)
         self.stale_after_seconds = stale_after_seconds
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -186,10 +197,53 @@ class EdgeEvidenceStore:
           detail_json TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS refiner_runs(
+          run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+          started_at TEXT NOT NULL,
+          finished_at TEXT,
+          status TEXT NOT NULL,
+          duration_ms REAL,
+          source_path TEXT NOT NULL,
+          dataset_id TEXT NOT NULL,
+          ingested_count INTEGER NOT NULL DEFAULT 0,
+          report_fingerprint TEXT,
+          error_type TEXT,
+          error_message TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_edge_refiner_runs_started
+          ON refiner_runs(started_at);
         """)
         self._ensure_column("evidence_events", "validity_status", "TEXT NOT NULL DEFAULT 'VALID'")
         self._ensure_column("evidence_events", "is_stale", "INTEGER NOT NULL DEFAULT 0")
         self.db.commit()
+
+    def record_run(self, *, started_at: str, finished_at: str, status: str,
+                   duration_ms: float, source_path: str, dataset_id: str,
+                   ingested_count: int = 0, report_fingerprint: str | None = None,
+                   error_type: str | None = None, error_message: str | None = None,
+                   retention_days: int = 30) -> int:
+        cur = self.db.execute(
+            """
+            INSERT INTO refiner_runs
+              (started_at,finished_at,status,duration_ms,source_path,dataset_id,
+               ingested_count,report_fingerprint,error_type,error_message)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+            """,
+            (started_at, finished_at, status, duration_ms, source_path, dataset_id,
+             int(ingested_count), report_fingerprint, error_type,
+             (error_message or "")[:500] or None),
+        )
+        cutoff = datetime.now(timezone.utc).timestamp() - (max(1, retention_days) * 86400)
+        cutoff_iso = datetime.fromtimestamp(cutoff, timezone.utc).isoformat()
+        self.db.execute("DELETE FROM refiner_runs WHERE started_at < ?", (cutoff_iso,))
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    def latest_run(self) -> dict[str, Any] | None:
+        row = self.db.execute(
+            "SELECT * FROM refiner_runs ORDER BY run_id DESC LIMIT 1"
+        ).fetchone()
+        return dict(row) if row else None
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
         columns = {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")}
@@ -419,6 +473,130 @@ class EdgeRefiner:
         return rows
 
     @staticmethod
+    def _finite_float(value: Any) -> float | None:
+        try:
+            result = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return result if result == result and abs(result) != float("inf") else None
+
+    @staticmethod
+    def _wilson_interval(wins: int, sample: int) -> tuple[float | None, float | None]:
+        if sample <= 0:
+            return None, None
+        z = 1.96
+        proportion = wins / sample
+        denominator = 1 + (z * z / sample)
+        centre = (proportion + (z * z / (2 * sample))) / denominator
+        spread = z * ((proportion * (1 - proportion) / sample + z * z / (4 * sample * sample)) ** 0.5) / denominator
+        return max(0.0, centre - spread), min(1.0, centre + spread)
+
+    @classmethod
+    def _outcome_record(cls, event: Mapping[str, Any]) -> dict[str, Any] | None:
+        payload = _parse(event.get("payload_json"), {})
+        if not isinstance(payload, dict):
+            payload = {}
+        outcome = str(event.get("outcome") or payload.get("outcome") or "").upper()
+        if outcome not in {"WIN", "LOSS", "BREAKEVEN"}:
+            return None
+        entry = cls._finite_float(payload.get("entry_price", event.get("entry_price")))
+        stop = cls._finite_float(payload.get("initial_stop_price", payload.get("stop_price", event.get("stop_price"))))
+        quantity = cls._finite_float(payload.get("quantity"))
+        pnl = cls._finite_float(payload.get("realized_pnl"))
+        risk = abs(entry - stop) * quantity if entry is not None and stop is not None and quantity is not None else None
+        gross_r = pnl / risk if pnl is not None and risk and risk > 0 else None
+        snapshot = _parse(payload.get("source_signal_snapshot"), {})
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+        return {
+            "execution_class": "PAPER" if event.get("event_type") == "PAPER_OUTCOME" else "CONFIRMED",
+            "symbol": event.get("symbol") or payload.get("symbol") or "UNKNOWN",
+            "direction": event.get("direction") or payload.get("side") or "UNKNOWN",
+            "timeframe": event.get("timeframe") or payload.get("engine") or snapshot.get("engine") or "UNKNOWN",
+            "setup_method": event.get("setup_method") or payload.get("source_signal_method") or snapshot.get("method") or "UNKNOWN",
+            "regime": event.get("regime") or payload.get("regime") or snapshot.get("regime") or "UNKNOWN",
+            "grade": payload.get("grade") or snapshot.get("grade") or "UNKNOWN",
+            "outcome": outcome,
+            "gross_r": gross_r,
+            "source_id": event.get("source_id"),
+        }
+
+    @classmethod
+    def _summarize_calibration(cls, records: list[dict[str, Any]]) -> dict[str, Any]:
+        sample = len(records)
+        wins = sum(record["outcome"] == "WIN" for record in records)
+        losses = sum(record["outcome"] == "LOSS" for record in records)
+        breakeven = sum(record["outcome"] == "BREAKEVEN" for record in records)
+        r_values = [record["gross_r"] for record in records if record["gross_r"] is not None]
+        positive = sum(value for value in r_values if value > 0)
+        negative = abs(sum(value for value in r_values if value < 0))
+        cumulative = 0.0
+        peak = 0.0
+        drawdown = 0.0
+        for value in r_values:
+            cumulative += value
+            peak = max(peak, cumulative)
+            drawdown = max(drawdown, peak - cumulative)
+        interval_low, interval_high = cls._wilson_interval(wins, sample)
+        return {
+            "sample_size": sample,
+            "wins": wins,
+            "losses": losses,
+            "breakeven": breakeven,
+            "win_rate": wins / sample if sample else None,
+            "win_rate_wilson_95_low": interval_low,
+            "win_rate_wilson_95_high": interval_high,
+            "gross_r_sample_size": len(r_values),
+            "gross_expectancy_r": sum(r_values) / len(r_values) if r_values else None,
+            "gross_profit_factor": positive / negative if negative else None,
+            "max_drawdown_r": drawdown if r_values else None,
+        }
+
+    def _calibration_report(self, events: list[dict[str, Any]]) -> dict[str, Any]:
+        records = [
+            record for event in events
+            if event.get("event_type") in OUTCOME_EVENT_TYPES
+            for record in [self._outcome_record(event)]
+            if record is not None
+        ]
+        dimensions = ("execution_class", "symbol", "direction", "timeframe", "setup_method", "regime", "grade")
+        grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+        for record in records:
+            grouped[tuple(record.get(d) or "UNKNOWN" for d in dimensions)].append(record)
+        rows = []
+        for key, group in sorted(grouped.items(), key=lambda item: tuple(map(str, item[0]))):
+            stats = self._summarize_calibration(group)
+            stats.update(dict(zip(dimensions, key)))
+            stats["classification"] = (
+                "CALIBRATED"
+                if stats["sample_size"] >= self.config.min_sample_size
+                and stats["gross_r_sample_size"] >= self.config.min_sample_size
+                else "INSUFFICIENT_EVIDENCE"
+            )
+            rows.append(stats)
+
+        confirmed = [record for record in records if record["execution_class"] == "CONFIRMED"]
+        symbols = {}
+        for symbol in sorted({record["symbol"] for record in confirmed}):
+            directions = {record["direction"] for record in confirmed if record["symbol"] == symbol}
+            symbols[symbol] = {
+                "directions_present": sorted(directions),
+                "status": "BOTH_DIRECTIONS_PRESENT" if directions == APPROVED_DIRECTIONS else (
+                    "MISSING_LONG" if "LONG" not in directions else "MISSING_SHORT"
+                ),
+            }
+        return {
+            "method": "descriptive_outcome_calibration",
+            "probability_calibration_available": False,
+            "minimum_sample_size": self.config.min_sample_size,
+            "rows": rows,
+            "confirmed_outcome_count": len(confirmed),
+            "paper_outcome_count": len(records) - len(confirmed),
+            "long_short_coverage": symbols,
+            "no_strategy_changes": True,
+        }
+
+    @staticmethod
     def _count_by(values: Iterable[Any]) -> dict[str, int]:
         return dict(sorted(Counter(str(value or "UNKNOWN") for value in values).items()))
 
@@ -510,6 +688,7 @@ class EdgeRefiner:
         events = self.store.events()
         counts = Counter(event["event_type"] for event in events)
         metrics = self._metric_rows(events)
+        calibration = self._calibration_report(events)
         summary = self._deterministic_summary(events)
         dataset_hashes: dict[str, str] = {}
         for dataset_id in sorted({event["dataset_id"] for event in events}):
@@ -536,6 +715,7 @@ class EdgeRefiner:
             "event_counts": explicit,
             "deterministic_summary": summary,
             "event_coverage": {"unavailable_in_source": unavailable}, "metrics": metrics,
+            "calibration": calibration,
             "freshness_protection": {
                 "stale_after_seconds": self.config.stale_after_seconds,
                 "stale_provider_observations": sum(event.get("validity_status") == "STALE" for event in events),
@@ -574,12 +754,11 @@ class EdgeRefiner:
 
     def write_reports(self, report: Mapping[str, Any], *, proposal: Mapping[str, Any] | None = None) -> tuple[Path, Path]:
         directory = Path(self.config.report_dir); directory.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        json_path = directory / f"edge-refiner-{stamp}.json"
-        md_path = directory / f"edge-refiner-{stamp}.md"
+        json_path = directory / "edge-refiner-latest.json"
+        md_path = directory / "edge-refiner-latest.md"
         payload = dict(report)
         if proposal is not None: payload["proposal"] = dict(proposal)
-        json_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        json_content = json.dumps(payload, indent=2, sort_keys=True) + "\n"
         lines = ["# KINGS Edge Refiner report", "", f"- Refiner version: `{REFINER_VERSION}`", "- Observation-only: `true`", f"- Datasets: {', '.join(report.get('dataset_ids', [])) or 'none'}", "- Profitability claim: `false`", "", "## Evidence", ""]
         lines += [f"- {key}: {value}" for key, value in report.get("event_counts", {}).items()]
         lines += ["", "## Interpretation", "", "Insufficient evidence is kept separate from a genuine weakness. No strategy, risk, paper, live, credential, deployment, or execution state is changed.", ""]
@@ -587,6 +766,22 @@ class EdgeRefiner:
             lines += ["Unavailable in source: " + ", ".join(report["event_coverage"]["unavailable_in_source"]) + ".", ""]
         if proposal is not None:
             lines += ["## Proposal", "", "Approval status: `PENDING_HUMAN`", "", "```json", json.dumps(proposal, indent=2, sort_keys=True), "```", ""]
-        md_path.write_text("\n".join(lines), encoding="utf-8")
+        markdown_content = "\n".join(lines)
+
+        def atomic_write(path: Path, content: str) -> None:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=f".{path.name}.", suffix=".tmp", delete=False,
+            ) as temporary:
+                temporary.write(content)
+                temporary_path = Path(temporary.name)
+            temporary_path.replace(path)
+
+        atomic_write(json_path, json_content)
+        atomic_write(md_path, markdown_content)
+        if self.config.keep_report_history:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            atomic_write(directory / f"edge-refiner-{stamp}.json", json_content)
+            atomic_write(directory / f"edge-refiner-{stamp}.md", markdown_content)
         return json_path, md_path
 

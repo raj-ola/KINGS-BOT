@@ -194,6 +194,41 @@ def test_deterministic_summary_keeps_long_short_and_paper_separate(tmp_path):
         refiner.store.close()
 
 
+def test_calibration_keeps_confirmed_and_paper_cohorts_separate(tmp_path):
+    refiner = make_refiner(tmp_path, minimum=2)
+    try:
+        records = []
+        for event_type, outcome, side in (
+            ("CONFIRMED_OUTCOME", "WIN", "LONG"),
+            ("CONFIRMED_OUTCOME", "LOSS", "LONG"),
+            ("PAPER_OUTCOME", "WIN", "SHORT"),
+            ("PAPER_OUTCOME", "LOSS", "SHORT"),
+        ):
+            records.append({
+                "event_type": event_type,
+                "symbol": "NEARUSDT",
+                "side": side,
+                "method": "4H_BREAKOUT_RETEST",
+                "engine": "4H",
+                "outcome": outcome,
+                "entry_price": 100,
+                "initial_stop_price": 90,
+                "quantity": 1,
+                "realized_pnl": 10 if outcome == "WIN" else -10,
+                "source_signal_snapshot": {"method": "4H_BREAKOUT_RETEST", "engine": "4H", "grade": "RULE-QUALIFIED"},
+            })
+        refiner.ingest_records(records, dataset_id="calibration")
+        calibration = refiner.report()["calibration"]
+        assert calibration["probability_calibration_available"] is False
+        assert calibration["confirmed_outcome_count"] == 2
+        assert calibration["paper_outcome_count"] == 2
+        assert {row["execution_class"] for row in calibration["rows"]} == {"CONFIRMED", "PAPER"}
+        assert all(row["gross_r_sample_size"] == 2 for row in calibration["rows"])
+        assert calibration["long_short_coverage"]["NEARUSDT"]["status"] == "MISSING_SHORT"
+    finally:
+        refiner.store.close()
+
+
 def test_proposal_has_required_fields_and_rollback_metadata(tmp_path):
     refiner = make_refiner(tmp_path)
     try:
