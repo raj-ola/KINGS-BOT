@@ -19,6 +19,19 @@ database mount and a separate writable edge-data volume. The default interval
 is five minutes; the worker is single-flight and never queues overlapping
 passes.
 
+Run the preflight as the same container user and stop on `FAIL`:
+
+```bash
+python scripts/edge_preflight.py \
+  --source-db /data/kings.sqlite3 \
+  --evidence-db /edge-data/evidence.sqlite3 \
+  --report-dir /edge-data/reports
+```
+
+Preflight verifies that the source exists and is query-only, that evidence and
+source are separate files, and that the edge-data output is writable. It does
+not modify KINGS state.
+
 ```bash
 docker volume create kings-edge-data
 docker run -d --init --name kings-edge --restart unless-stopped \
@@ -36,6 +49,17 @@ docker run -d --init --name kings-edge --restart unless-stopped \
   kings:v1.2.1-edge-independent \
   uvicorn kings.edge_service:app --host 0.0.0.0 --port 8081
 ```
+
+After launch, verify all three states, in order:
+
+```bash
+curl -fsS http://127.0.0.1:8081/live
+curl -fsS http://127.0.0.1:8081/ready
+curl -fsS http://127.0.0.1:8081/report
+```
+
+`/ready` must be HTTP 200 only after a successful pass. A container that is
+running but has no successful pass is not healthy.
 
 The edge container must not receive exchange credentials, Telegram tokens, or
 write access to the KINGS data volume. `/live`, `/ready`, `/health`, and

@@ -47,6 +47,27 @@ def test_worker_success_writes_latest_report_and_run_ledger(tmp_path):
         worker.close()
 
 
+def test_worker_restart_reuses_evidence_without_duplicate_events(tmp_path):
+    source = tmp_path / "kings.sqlite3"
+    source_store = Store(source)
+    source_store.close()
+
+    first = _worker(tmp_path, source)
+    try:
+        assert first.run_once()["status"] == "OK"
+    finally:
+        first.close()
+
+    second = _worker(tmp_path, source)
+    try:
+        assert second.run_once()["status"] == "OK"
+        assert second.refiner.store.latest_run()["status"] == "OK"
+        assert second.refiner.store.db.execute("SELECT COUNT(*) FROM refiner_runs").fetchone()[0] == 2
+        assert second.refiner.store.db.execute("SELECT COUNT(*) FROM evidence_events").fetchone()[0] == 0
+    finally:
+        second.close()
+
+
 def test_worker_does_not_overlap(tmp_path):
     source = tmp_path / "kings.sqlite3"
     source.touch()
