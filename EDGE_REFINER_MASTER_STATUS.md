@@ -558,3 +558,9 @@ PEIR mount, separate writable evidence volume, five-minute single-flight,
 baseline remains `UNPINNED` and `insufficient_evidence=true`; operational Edge
 readiness is not claimed until the evidence gates above close.
 
+The current same-host recovery snapshot is
+`C:\Users\user\Documents\Codex\_backups\KINGS_EDGE_PEIR_CURRENT_20270102_1653`;
+its `BACKUP_MANIFEST.md` records hashes for both Git histories, both verified
+images, and the PEIR/Edge volumes. It remains local C: evidence only and is
+not the required encrypted off-device/offline backup.
+
