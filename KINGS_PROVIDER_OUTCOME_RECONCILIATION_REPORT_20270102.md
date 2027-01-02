@@ -1,6 +1,6 @@
 # KINGS Provider Outcome Reconciliation — Stage 10
 
-**Observed:** 2027-01-02T10:34:20+01:00  
+**Observed:** 2027-01-02T10:43:02+01:00  
 **Scope:** KINGS only; BloFin Demo provider outcome evidence  
 **Decision:** `PARTIAL — PEIR RUNTIME SAFETY RESOLVED; HISTORICAL RECONCILIATION BLOCKED`
 
@@ -120,20 +120,21 @@ closed; historical ledger rows are not rewritten and the readiness latch is
 not bypassed.
 
 The source correction was independently verified with the focused PEIR BloFin
-and runtime suite: `55 passed in 36.50s`. A separate local image,
-`peir:netting-fix-20270102`, was then built from that checkout. The image
-manifest is `sha256:ca5e11638a754023d5b024ce67f425f2e71e994c289cc418a06492fcc40bf764`;
+and runtime suite: `55 passed in 36.50s`. The committed release image
+`peir:release-20270102` has manifest
+`sha256:7aff1927c2bc0997db197ab69753f41bb4aef586244705ec228f3ebb0c8f3045`;
 the embedded `peir/blofin_execution.py` SHA-256 is
-`52F103CAD6189E12166C371271B8416732A79A093F1445ED9A292FC11063C47D`, matching
-the host source. A network-disabled container inspection confirmed the
+`9DD19B5E88B23701D207DA0C987B4203B7EB63F0C4EB9B9AF3160E1B27FA9DB6`, matching
+the committed host source. A network-disabled container inspection confirmed the
 residual helper, residual reason, and fail-closed net-exposure control are
 present. This closes the source-level recurrence defect and establishes a
 regression guard for future builds.
 
 The approved bounded local replacement was completed. The running `peir:dev`
 container now uses image manifest
-`sha256:ca5e11638a754023d5b024ce67f425f2e71e994c289cc418a06492fcc40bf764`,
-matches the audited source SHA-256, and returned `/live`, `/ready`, and
+`sha256:7aff1927c2bc0997db197ab69753f41bb4aef586244705ec228f3ebb0c8f3045`,
+matches the committed audited source SHA-256
+`9DD19B5E88B23701D207DA0C987B4203B7EB63F0C4EB9B9AF3160E1B27FA9DB6`, and returned `/live`, `/ready`, and
 `/health` 200. No orders, credentials, strategies, or PEIR historical rows
 were modified. Formal PEIR acceptance is still not claimed because the
 independent acceptance record and historical outcome reconciliation remain

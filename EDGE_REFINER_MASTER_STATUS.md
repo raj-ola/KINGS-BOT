@@ -5,8 +5,8 @@
 **Phase status:** `PARTIAL — HISTORICAL PROVIDER RECONCILIATION AND EDGE ACTIVATION OPEN`  
 **Current work package:** Full KINGS/PEIR audit, verified PEIR runtime replacement, provider reconciliation, backup, and release control  
 **Implementation status:** PEIR local runtime ready; KINGS Edge isolated artifact verified but not activated; independent provider outcome reconciliation remains open  
-**Last status verification:** 2027-01-02T10:34:20+01:00
-**Last verified commits/images:** KINGS Edge branch `codex/independent-edge-refinement` at `edcf1c7` with local changes uncommitted; PEIR source HEAD `2835a1a` dirty checkout; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:ca5e11638a754023d5b024ce67f425f2e71e994c289cc418a06492fcc40bf764`
+**Last status verification:** 2027-01-02T10:43:02+01:00
+**Last verified commits/images:** KINGS Edge branch `codex/independent-edge-refinement` at `356dbdd`; PEIR source HEAD `0dd545e`; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:7aff1927c2bc0997db197ab69753f41bb4aef586244705ec228f3ebb0c8f3045`
 
 ## Current decision
 
@@ -113,9 +113,9 @@ The source-level recurrence control is now verified. The PEIR checkout contains
 deterministic residual attribution that requires a single matching
 `EXTERNAL_OFFSET_RESOLVED` activity, preserves raw ledger evidence, and fails
 closed when ownership cannot be proven. The focused PEIR BloFin/runtime suite
-passed `55/55`; the rebuilt `peir:netting-fix-20270102` image contains the
+passed `55/55`; the committed `peir:release-20270102` image contains the
 helper and its fail-closed protection control, with embedded source hash
-`52F103CAD6189E12166C371271B8416732A79A093F1445ED9A292FC11063C47D`.
+`9DD19B5E88B23701D207DA0C987B4203B7EB63F0C4EB9B9AF3160E1B27FA9DB6`.
 The approved bounded runtime replacement is now complete. The running
 `peir:dev` image matches the audited source and the readiness latch is clear;
 no historical PEIR rows were rewritten and no orders or credentials were
@@ -210,7 +210,7 @@ activation remain separate gates.
 | Verify PEIR acceptance | Latest PEIR full-system and security reports state acceptance is still open/not ready | Blocked |
 | Fresh local PEIR harness | Stage 3 no-network paper harness: 8/8 checks passed; provider Demo execution blocked | Local sub-gate complete; formal acceptance remains blocked |
 | Verify PEIR edge evidence | Live read-only volume contains 71 KINGS Edge snapshots; checked-in source database remains empty | Genuine source presence verified; records remain BOT_ATTESTED and independent performance evidence is blocked |
-| Audit attribution and provenance | Live rows are attributed to KINGS; provider-position safety is degraded and reconciliation is incomplete | Attribution verified; provider reconciliation remains blocked |
+| Audit attribution and provenance | Live rows are attributed to KINGS; provider-position safety passes and historical reconciliation is incomplete | Attribution and runtime safety verified; provider reconciliation remains blocked |
 | Audit outcome readiness | Live ledger has 21 closed execution fragments, 13 provider P&L values, and 8 null values; direct provider capture confirms quantity/identity mismatches | Blocked for baseline/performance conclusions |
 | Evaluate pilot candidates | KINGS is the only in-scope candidate; paused/disconnected bots were not assessed | KINGS only; activation remains gated |
 | Owner approval | Owner explicitly approved the refreshed Phase 1B package at 2027-01-01T20:00:15+01:00 | Phase 1B gate closed; KINGS conditional pilot accepted |
@@ -278,9 +278,9 @@ activation remain separate gates.
 
 | Scope | Evidence |
 |---|---|
-| KINGS Edge worktree | Branch `codex/independent-edge-refinement`, Phase 2A operating-mode changes uncommitted, base/remote head `edcf1c7`; isolated Edge repository only |
+| KINGS Edge worktree | Branch `codex/independent-edge-refinement`, committed release `356dbdd`; isolated Edge repository only |
 | KINGS Edge runtime | Prior read-only check recorded `kings:local` healthy, both orderbooks `SYNCED`, and public/market feeds `CONNECTED`; no runtime action was taken in this closure |
-| PEIR checkout | Branch `codex/peir-multi-provider-core-20261229`, HEAD `2835a1a`, dirty working tree; verified netting fix deployed locally, unrelated dirty files excluded from release |
+| PEIR checkout | Branch `codex/peir-multi-provider-core-20261229`, committed release `0dd545e`; full dirty worktree release committed after tests; formal acceptance remains separate |
 | PEIR local ledger | Prior runtime report recorded 64 Edge snapshots, 42 execution orders, 1 trade, and 71 lifecycle snapshots; checked-in database reproduction returned zero rows |
 | KINGS Edge evidence | Prior observation-only KINGS→PEIR report recorded zero confirmed outcomes and zero paper outcomes; no current outcome claim is made |
 | KINGS Edge implementation | PEIR-export worker, retention, preflight, config, docs, and tests implemented locally; disposable isolated verification container stopped and removed |

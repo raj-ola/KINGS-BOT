@@ -1,6 +1,6 @@
 # KINGS Edge Refiner — Full System Audit
 
-**Observed:** 2027-01-02T10:34:20+01:00  
+**Observed:** 2027-01-02T10:43:02+01:00  
 **Scope:** KINGS Edge Refiner, KINGS local runtime, PEIR local runtime, PEIR
 data volume, release artifacts, and recovery backups  
 **Bot scope:** KINGS only; other bots remain paused and disconnected
@@ -26,7 +26,7 @@ unreconciled and PEIR formal acceptance remains unverified.
 | KINGS Edge static checks | PASS | `compileall=0`, `pip check=0`, `git diff --check=0` |
 | Genuine PEIR export preflight | PASS | 71-row owner-approved JSONL export; approved 5-minute/single-flight/read-only contract |
 | KINGS Edge artifact | PASS | `kings-edge:full-audit-20270102`, manifest `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67` |
-| PEIR image/source parity | PASS | Runtime source SHA-256 `52F103CAD6189E12166C371271B8416732A79A093F1445ED9A292FC11063C47D` |
+| PEIR image/source parity | PASS | Committed runtime source SHA-256 `9DD19B5E88B23701D207DA0C987B4203B7EB63F0C4EB9B9AF3160E1B27FA9DB6` |
 | PEIR service readiness | PASS | `/live`, `/ready`, `/health` all HTTP 200 |
 | Process/zombie sweep | PASS | One init and one application process in each KINGS/PEIR container; no duplicate container instance |
 | Resource sweep | PASS — local sample | Both containers healthy; no crash loop observed; target-specific sustained capacity remains unproven |

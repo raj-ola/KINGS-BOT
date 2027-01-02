@@ -1,27 +1,27 @@
 # KINGS Edge Refiner — Backup Manifest
 
-**Created:** 2027-01-02T10:34:20+01:00  
+**Created:** 2027-01-02T10:46:46+01:00  
 **Primary:** `C:\Users\user\Documents\Codex\_backups\KINGS_EDGE_PEIR_FULL_20270102_1015`  
 **Secondary:** `C:\Users\user\Documents\Codex\_preserved-artifacts\KINGS_EDGE_PEIR_FULL_20270102_1015`
 
 ## Contents
 
-- KINGS Edge repository, including uncommitted source and evidence files;
+- KINGS Edge repository, including committed source and evidence files;
 - PEIR repository, excluding secret files and local virtual environment/cache
   directories;
 - KINGS local runtime data bind directory;
 - PEIR named volume `peir-data` as a compressed archive;
-- verified and rollback Docker images;
+- committed, verified, and rollback Docker images;
 - Edge evidence output package;
-- SHA-256 manifest covering 1,691 portable backup files.
+- SHA-256 manifest covering 1,736 portable backup files.
 
 ## Key hashes
 
 | Artifact | SHA-256 |
 |---|---|
-| `docker-images/peir-data-volume.tar.gz` | `EC9F59FBE1EECA20229A67A9069DA121D9685FFED3BF941C0CE6E73D110EC534` |
-| `docker-images/verified-images.tar` | `BE2ECFC52F8D056CCA852482E45871CBF12B8BB96C751861AE1C95335AF9004C` |
-| `BACKUP_SHA256_MANIFEST.csv` | `66FE6D1211AFA06BD55B80E3BA27CDDCAD75CC224C6412EFB9668CEB459AB727` |
+| `docker-images/peir-data-volume-final.tar.gz` | `3ED873BA345E939D69D6941CBFE8F7C2DA576F2ED39E861F34C4BE03CD5E56A1` |
+| `docker-images/verified-images-final.tar` | `D2F35E865C9E7FD8C3FDDA9625F66A2428B8551331F15A68DEABDA79A18C3968` |
+| `BACKUP_SHA256_MANIFEST.csv` | `77714C0CF8ABA59D1CE4032AA5C29569241A4491396AD9497EAAF00DB42DC9B4` |
 
 ## Protection limits
 
