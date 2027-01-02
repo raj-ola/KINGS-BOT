@@ -508,3 +508,10 @@ This sweep closes every gate that can be closed through local, read-only,
 reproducible work. It does not bypass provider evidence, independent review,
 sample sufficiency, or disaster-recovery boundaries.
 
+A fresh local recovery snapshot was captured at
+`C:\Users\user\Documents\Codex\_backups\KINGS_EDGE_PEIR_CURRENT_20270102_1435`.
+It contains the latest KINGS Edge Git bundle/archive, PEIR `0297` clean
+source bundle/archive, and verified PEIR/Edge image archives; hashes and
+credential-exclusion notes are in `BACKUP_MANIFEST.md`. This is a verified
+local recovery snapshot, not the required encrypted off-device copy.
+
