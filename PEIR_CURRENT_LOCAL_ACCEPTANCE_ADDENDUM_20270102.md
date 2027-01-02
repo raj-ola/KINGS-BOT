@@ -89,3 +89,27 @@ current sample is `15` provider position outcomes against the configured
 minimum `30`; no separately named external independent sign-off exists; and
 the encrypted off-device backup still lacks an approved destination and
 protected passphrase. These exclusions remain in force.
+
+## Final technical re-verification — 2027-01-02T17:20:02+01:00
+
+PEIR source commit `3591b4e` is pushed on
+`codex/peir-multi-provider-core-20261229`. The full suite passed `352 passed,
+1 skipped, 1 warning`; the focused provider-history suite passed `34 passed,
+1 warning`. The final bounded image is `peir:verified-3591b4e` with manifest
+`sha256:f18fb661d7ee9c2ae342b89840d81374858b76613fb80844a5c8845ef2d920b8`.
+
+The provider positions-history request now explicitly uses the provider's
+bounded maximum page size of `100`. After redeployment and normal read-only
+sync, `/live`, `/ready`, and `/health` returned `200`; Docker reported
+`healthy` with restart count `0`. The resulting source evidence is still
+limited to `16` position-history rows, `15` eligible verified outcomes, and
+therefore does not meet the configured minimum of `30`.
+
+The live ledger has `24` closed KINGS fragments, `22` with provider P&L and
+`2` without. Provider order `1000149802304` / fill `1000143450686` remains an
+aggregate close over `kings:11:g2:r1` and `kings:11:g4:r1` without allocation
+evidence. The adapter continues to fail closed and does not split or invent
+fragment P&L. Owner acceptance remains conditional and is not a separately
+named external independent sign-off. Encrypted off-device backup remains open
+because only local `C:` storage and no approved protected passphrase/destination
+are available.

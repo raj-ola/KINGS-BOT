@@ -5,8 +5,8 @@
 **Phase status:** `PARTIAL — EXACT PROVIDER ALLOCATION, SAMPLE, EXTERNAL SIGN-OFF AND BACKUP OPEN`
 **Current work package:** Full KINGS/PEIR audit, verified PEIR runtime replacement, provider reconciliation, backup, and release control  
 **Implementation status:** PEIR local runtime ready; KINGS Edge bounded advisory service healthy; exact provider outcome reconciliation, baseline and external gates remain open
-**Last status verification:** 2027-01-02T16:52:46+01:00
-**Last verified commits/images:** KINGS Edge `6cd190f`; PEIR source HEAD `9145200`; KINGS Edge image `kings-edge:verified-20270102` `sha256:da1ae260597fe47d0661f62f7657ab55707099b177d60ac44453ef4b8a8ae171`; PEIR image `peir:verified-9145200` `sha256:03f05e21782e83e5e7e70f7dfe219c886e9d615cd347e036715655d080afc1b4`
+**Last status verification:** 2027-01-02T17:20:02+01:00
+**Last verified commits/images:** KINGS Edge `cdab5f6`; PEIR source HEAD `3591b4e`; KINGS Edge image `kings-edge:verified-20270102` `sha256:da1ae260597fe47d0661f62f7657ab55707099b177d60ac44453ef4b8a8ae171`; PEIR image `peir:verified-3591b4e` `sha256:f18fb661d7ee9c2ae342b89840d81374858b76613fb80844a5c8845ef2d920b8`
 
 ## Current decision
 
@@ -563,4 +563,45 @@ The current same-host recovery snapshot is
 its `BACKUP_MANIFEST.md` records hashes for both Git histories, both verified
 images, and the PEIR/Edge volumes. It remains local C: evidence only and is
 not the required encrypted off-device/offline backup.
+
+## Final technical closure sweep — 2027-01-02T17:20:02+01:00
+
+The PEIR source update `3591b4e` is pushed to
+`origin/codex/peir-multi-provider-core-20261229`. The full PEIR regression
+suite passed `352 passed, 1 skipped, 1 warning`. The bounded image
+`peir:verified-3591b4e` has manifest
+`sha256:f18fb661d7ee9c2ae342b89840d81374858b76613fb80844a5c8845ef2d920b8`.
+The provider-history adapter now requests the provider-supported maximum
+bounded positions-history page (`limit=100`); no pagination defect remains in
+that path.
+
+The rebuilt local runtime is healthy: `/live=200`, `/ready=200`,
+`/health=200`, Docker health `healthy`, restart count `0`. The normal
+read-only sync recovered and retained `kings:27:g1:r1` as a verified closed
+provider-backed row. No order, strategy, credential, or historical ledger
+record was manually fabricated or rewritten.
+
+The live evidence query now reports `24` closed KINGS execution fragments,
+`22` with provider-realized P&L and `2` without. The provider returned `16`
+position-history rows, of which `15` are eligible verified outcomes; this
+remains below the configured minimum of `30`. The aggregate AAVE close remains
+open as `AMBIGUOUS_AGGREGATE_CLOSE`: provider order `1000149802304` and fill
+`1000143450686` close two PEIR candidates together and contain no per-fragment
+allocation evidence. Stable IDs are present, but they do not prove the
+allocation or fragment-level P&L split.
+
+The remaining non-local gates are unchanged and genuine:
+
+- 15 eligible provider outcomes remain below the configured minimum of 30.
+- No separately named external independent reviewer has signed the final PEIR
+  release.
+- Only local `C:` storage is available; encrypted off-device/offline backup
+  still requires an approved destination and protected passphrase.
+- Edge activation and the frozen Phase 2B performance baseline remain gated
+  by those evidence conditions.
+
+The provider-history page-size defect is resolved for future syncs, but it
+cannot manufacture missing provider outcomes or allocation records. The
+current same-host backup refresh is recorded separately below after its hashes
+are captured.
 
