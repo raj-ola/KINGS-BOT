@@ -424,14 +424,17 @@ maintenance item, not an Edge repository or Edge runtime zombie.
 The current gate package is recorded in
 `KINGS_EDGE_REFINER_READINESS_GATE_REAUDIT_20270102.md`.
 
-The live PEIR service is currently healthy: its checkout is clean at commit
-`304a406`, the remote branch matches, the running image is
-`sha256:23dee7b98cca8f1bf6cb7953eacd0d730a40e001908cfd940ac80f9407bc4c9d`,
-the audited source hashes match inside the container, `/live`, `/ready`, and
-`/health` return 200, and the current PEIR suite passes `343 passed, 1
-skipped`. This is current local release evidence; the formal PEIR acceptance
-decision remains open because the existing owner record is conditional and no
-new dated acceptance decision naming this release and scope has been issued.
+The live PEIR service is currently healthy. Its `HEAD=304a406` matches the
+remote branch, but the checkout currently has two uncommitted dashboard-only
+files. The running `peir:dev` image was rebuilt from a clean archive of
+`304a406` and is
+`sha256:9887556f4dedb1b58ac0a1dfe6f518cf881d53cacb594794d1e2d1d6c0a3229d`;
+the clean-archive source hashes match inside the container, `/live`, `/ready`,
+and `/health` return 200, and the clean-commit PEIR suite passes `343 passed,
+1 skipped`. This is current local release evidence; the formal PEIR
+acceptance decision remains open because the existing owner record is
+conditional and no new dated acceptance decision naming this release and
+scope has been issued.
 
 The Edge activation artifact was corrected. The previous
 `kings-edge:full-audit-20270102` tag referenced the KINGS application image and
