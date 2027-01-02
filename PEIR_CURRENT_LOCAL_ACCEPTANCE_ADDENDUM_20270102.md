@@ -64,3 +64,28 @@ This record is the owner's acceptance of the bounded local advisory scope. It
 is not a third-party attestation. Any claim of independent external sign-off
 still requires a separately named reviewer and signed record outside this
 session.
+
+## Current technical re-verification — 2027-01-02T16:52:46+01:00
+
+This is a technical re-verification addendum, not a new external acceptance
+or independent sign-off. PEIR source commit `9145200` is pushed on
+`codex/peir-multi-provider-core-20261229`; the full suite passed `350 passed,
+1 skipped`. The bounded local image `peir:verified-9145200` has manifest
+`sha256:03f05e21782e83e5e7e70f7dfe219c886e9d615cd347e036715655d080afc1b4`.
+
+The existing data volume was preserved. After the normal provider-history
+sync, `/live`, `/ready`, and `/health` each returned HTTP `200`; Docker health
+was `healthy` and restart count was `0`. The proven missing execution row for
+`kings:27:g1:r1` was recovered through the new fail-closed, idempotent
+ingestion path using durable PEIR attribution and exact signal/provider
+identity checks. The row is now `FILLED/OPEN` with provider position identity
+`BLOFIN:DEMO:NEAR-USDT:1000001313178`; no provider P&L or historical outcome
+was fabricated.
+
+The service-safety blocker is therefore closed. Full evidence readiness is
+not: provider order `1000149802304` and fill `1000143450686` remain a single
+aggregate close over two PEIR candidates without allocation evidence; the
+current sample is `15` provider position outcomes against the configured
+minimum `30`; no separately named external independent sign-off exists; and
+the encrypted off-device backup still lacks an approved destination and
+protected passphrase. These exclusions remain in force.

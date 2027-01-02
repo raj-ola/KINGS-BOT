@@ -1,12 +1,12 @@
 # EDGE REFINER — MASTER STATUS
 
 **Governing roadmap:** `C:\Users\user\Downloads\EDGE_REFINER_FULL_MASTER_ROADMAP.md`  
-**Current phase:** Stage 10 bounded operational-readiness verification — PEIR runtime verified; Edge pilot not activated  
-**Phase status:** `PARTIAL — HISTORICAL PROVIDER RECONCILIATION AND EDGE ACTIVATION OPEN`  
+**Current phase:** Stage 10 bounded operational-readiness verification — PEIR runtime ready; Edge remains advisory-only
+**Phase status:** `PARTIAL — EXACT PROVIDER ALLOCATION, SAMPLE, EXTERNAL SIGN-OFF AND BACKUP OPEN`
 **Current work package:** Full KINGS/PEIR audit, verified PEIR runtime replacement, provider reconciliation, backup, and release control  
-**Implementation status:** PEIR local runtime ready; KINGS Edge isolated artifact verified but not activated; independent provider outcome reconciliation remains open  
-**Last status verification:** 2027-01-02T11:25:00+01:00
-**Last verified commits/images:** KINGS Edge implementation/evidence release `7cedf15` (later KINGS branch commits are documentation-only); PEIR source HEAD `57dd061`; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:e67ced823f2afe206a8628e2acafe8f035f01fff39ea211ba96dd90d4525e3b4`
+**Implementation status:** PEIR local runtime ready; KINGS Edge bounded advisory service healthy; exact provider outcome reconciliation, baseline and external gates remain open
+**Last status verification:** 2027-01-02T16:52:46+01:00
+**Last verified commits/images:** KINGS Edge `6cd190f`; PEIR source HEAD `9145200`; KINGS Edge image `kings-edge:verified-20270102` `sha256:da1ae260597fe47d0661f62f7657ab55707099b177d60ac44453ef4b8a8ae171`; PEIR image `peir:verified-9145200` `sha256:03f05e21782e83e5e7e70f7dfe219c886e9d615cd347e036715655d080afc1b4`
 
 ## Current decision
 
@@ -516,4 +516,45 @@ It contains the latest KINGS Edge Git bundle/archive, PEIR `0297` clean
 source bundle/archive, and verified PEIR/Edge image archives; hashes and
 credential-exclusion notes are in `BACKUP_MANIFEST.md`. This is a verified
 local recovery snapshot, not the required encrypted off-device copy.
+
+## Current technical closure sweep — 2027-01-02T16:52:46+01:00
+
+This section supersedes the earlier pre-repair runtime findings while
+preserving them as historical evidence. PEIR commit `9145200` is pushed to
+`origin/codex/peir-multi-provider-core-20261229`. The full PEIR suite passed
+`350 passed, 1 skipped`. The verified local image is
+`peir:verified-9145200` with image manifest
+`sha256:03f05e21782e83e5e7e70f7dfe219c886e9d615cd347e036715655d080afc1b4`.
+
+The bounded local replacement preserved the existing `peir-data` volume and
+now verifies `/live=200`, `/ready=200`, `/health=200`, Docker health
+`healthy`, and restart count `0`. The missing PEIR ledger row for
+`kings:27:g1:r1` was recovered only from durable `PEIR_ENTRY` evidence after
+exact signal/provider checks for stable order ID, client ID, symbol, side,
+quantity, contract-value notional and entry price. The current provider
+position is now recorded as `OPEN` with its exact position identity and the
+deterministic protection clients. No provider order, strategy, credential or
+historical outcome was fabricated or manually inserted.
+
+The remaining evidence gates are unchanged in kind:
+
+- One aggregate AAVE close remains open as `AMBIGUOUS_AGGREGATE_CLOSE`.
+  Stable provider order `1000149802304` and fill `1000143450686` exist, but
+  the fill is a net aggregate over two PEIR candidates and has no allocation
+  evidence. Its provider P&L is not assigned to either fragment.
+- The live ledger has `23` closed KINGS fragments, `17` with provider P&L and
+  `6` without; only `15` provider position outcomes meet the configured Edge
+  outcome sample unit, below the minimum `30`. The latest provider sync saw
+  `42` stable fills and mapped `15` exit fills, but stable IDs alone do not
+  prove per-fragment allocation.
+- Owner acceptance is recorded, but no separately named external independent
+  reviewer has signed. This agent cannot create or impersonate that sign-off.
+- Only local `C:` backup storage is available. An encrypted off-device/offline
+  copy still needs an approved destination and protected passphrase.
+
+The KINGS Edge service remains healthy and bounded (`network=none`, read-only
+PEIR mount, separate writable evidence volume, five-minute single-flight,
+30-day retention, advisory-only/no automatic recommendations). Its Phase 2B
+baseline remains `UNPINNED` and `insufficient_evidence=true`; operational Edge
+readiness is not claimed until the evidence gates above close.
 
