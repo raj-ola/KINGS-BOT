@@ -6,7 +6,7 @@
 **Current work package:** Full KINGS/PEIR audit, verified PEIR runtime replacement, provider reconciliation, backup, and release control  
 **Implementation status:** PEIR local runtime ready; KINGS Edge isolated artifact verified but not activated; independent provider outcome reconciliation remains open  
 **Last status verification:** 2027-01-02T11:25:00+01:00
-**Last verified commits/images:** KINGS Edge branch `codex/independent-edge-refinement` at `80ee747`; PEIR source HEAD `213a549`; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:46545d4b354df1834042589625fca2dfb9d590f04557f10f06fb3735def349e4`
+**Last verified commits/images:** KINGS Edge branch `codex/independent-edge-refinement` at `ef93f6f`; PEIR source HEAD `213a549`; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:46545d4b354df1834042589625fca2dfb9d590f04557f10f06fb3735def349e4`
 
 ## Current decision
 
