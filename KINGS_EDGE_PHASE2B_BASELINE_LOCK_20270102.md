@@ -1,8 +1,8 @@
 # KINGS Edge Refiner — Phase 2B Baseline Lock
 
-**Recorded:** 2027-01-02T14:31:00+01:00  
-**Decision:** `FROZEN_INSUFFICIENT_SAMPLE — AUDIT HOLD ONLY`  
-**Engine baseline state:** `UNPINNED`  
+**Recorded:** 2027-01-02T14:31:00+01:00
+**Decision:** `FROZEN_INSUFFICIENT_SAMPLE — AUDIT HOLD ONLY`
+**Engine baseline state:** `UNPINNED`
 **Scope:** KINGS only; local Docker; advisory/read-only evidence
 
 ## Frozen evidence set

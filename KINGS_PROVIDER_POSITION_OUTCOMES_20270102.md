@@ -1,9 +1,9 @@
 # KINGS Provider Position Outcomes — Read-Only Canonical Export
 
-**Observed:** 2027-01-02T14:29:30+01:00  
-**Source:** PEIR `/data/peir.sqlite3`, SQLite `mode=ro`, `PRAGMA query_only=ON`  
-**Scope:** KINGS / BloFin Demo / closed provider position history  
-**Rows:** 15 stable provider position-history records  
+**Observed:** 2027-01-02T14:29:30+01:00
+**Source:** PEIR `/data/peir.sqlite3`, SQLite `mode=ro`, `PRAGMA query_only=ON`
+**Scope:** KINGS / BloFin Demo / closed provider position history
+**Rows:** 15 stable provider position-history records
 **JSONL:** `KINGS_PROVIDER_POSITION_OUTCOMES_20270102.jsonl`
 
 ## Disposition
