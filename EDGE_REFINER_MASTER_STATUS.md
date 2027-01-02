@@ -419,3 +419,37 @@ images. This is outside the isolated Edge runtime scope and was not globally
 pruned because it may belong to PEIR or KINGS. It is a separate host-level
 maintenance item, not an Edge repository or Edge runtime zombie.
 
+## Full-readiness gate re-audit and bounded activation — 2027-01-02T14:10+01:00
+
+The current gate package is recorded in
+`KINGS_EDGE_REFINER_READINESS_GATE_REAUDIT_20270102.md`.
+
+The live PEIR service is currently healthy: its checkout is clean at commit
+`304a406`, the remote branch matches, the running image is
+`sha256:23dee7b98cca8f1bf6cb7953eacd0d730a40e001908cfd940ac80f9407bc4c9d`,
+the audited source hashes match inside the container, `/live`, `/ready`, and
+`/health` return 200, and the current PEIR suite passes `343 passed, 1
+skipped`. This is current local release evidence; the formal PEIR acceptance
+decision remains open because the existing owner record is conditional and no
+new dated acceptance decision naming this release and scope has been issued.
+
+The Edge activation artifact was corrected. The previous
+`kings-edge:full-audit-20270102` tag referenced the KINGS application image and
+was removed. The tag now points to the dedicated Edge image
+`sha256:da1ae260597fe47d0661f62f7657ab55707099b177d60ac44453ef4b8a8ae171` with
+the verified Edge entrypoint; the running `kings-edge` container uses the same
+image. It is network-isolated, read-only-root, has a read-only PEIR export
+mount and separate writable Edge evidence volume, restart count zero, and four
+consecutive readiness checks remained healthy. The first run accepted all 71
+approved export rows, created 71 audit rows and zero proposals. This closes the
+bounded local activation/monitoring sub-gate only.
+
+The exact provider gate remains open: the live database currently has 21 closed
+KINGS fragments, 14 row-level P&L values and 7 null values. Stable provider IDs
+exist, but shared aggregate closes and a provider-order/PEIR-position identity
+conflict prevent an evidence-backed one-to-one P&L split. The Edge report is
+therefore still `baseline_version=UNPINNED` with zero confirmed outcomes, and
+Phase 2B baseline freezing remains blocked. The two local backup copies remain
+on the same C: host; no encrypted off-device or offline target is available in
+this session.
+
