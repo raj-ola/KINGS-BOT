@@ -13,7 +13,7 @@
 - PEIR named volume `peir-data` as a compressed archive;
 - committed, verified, and rollback Docker images;
 - Edge evidence output package;
-- SHA-256 manifest covering 379 source, runtime, image, and evidence files.
+- SHA-256 manifest covering 381 source, runtime, image, and evidence files.
 
 ## Key hashes
 
@@ -21,7 +21,7 @@
 |---|---|
 | `docker-images/peir-data-volume-final3.tar.gz` | `F5B5B63736D2385A145BD3C69A8136C1D221E0BB63FB7A340173DA0FFCC1DA8A` |
 | `docker-images/verified-images-final3.tar` | `696403205C94FBC719EA7A46C6FDC4E0C01998E465DA354A55401DF2A40920DB` |
-| `BACKUP_SHA256_MANIFEST.csv` | `0167B686D95E1FAE2A6DBFCA1AB9C339CDEF9A21633AFFB96707E4E9715B1C9C` |
+| `BACKUP_SHA256_MANIFEST.csv` | `B2075250DE4FF3C995848BF3DDDAAD9F74938052D133CA9C9BF9ADCD2DFDD13D` |
 
 ## Protection limits
 
