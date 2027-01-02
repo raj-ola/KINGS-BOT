@@ -75,8 +75,9 @@ authorized.
    sustained-capacity, restart, backup/restore, and monitoring evidence.
 4. A frozen Phase 2B baseline window with sample sufficiency, cost treatment,
    out-of-sample policy, and stop conditions.
-5. Encrypted off-device or offline backup copy and a restore drill; current
-   backup protection is local to this host.
+5. Encrypted off-device or offline backup copy; the local PEIR volume restore
+   drill passed SQLite `integrity_check=ok`, but backup protection is still
+   local to this host.
 6. Separate review/decision for the unrelated dirty PEIR worktree changes.
 
 ## Verdict
@@ -114,4 +115,4 @@ The final verdict remains: PEIR local service readiness is verified, the KINGS
 Edge artifact is tested and pushed, and full Edge operational readiness is not
 verified. Formal PEIR acceptance, exact closed-outcome reconciliation, Edge
 activation/deployment evidence, a frozen Phase 2B baseline, and off-device
-backup/restore evidence remain open.
+backup evidence remain open.

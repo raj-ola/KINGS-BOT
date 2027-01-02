@@ -362,9 +362,10 @@ The final local backup set is
 with a preserved copy at
 `C:\Users\user\Documents\Codex\_preserved-artifacts\KINGS_EDGE_PEIR_FULL_20270102_1125`.
 It includes source, evidence, KINGS runtime data, the PEIR volume archive, and
-the final Docker images; portable copies exclude credentials. This closes the
-local backup capture gate, but off-device/encrypted storage and a final restore
-drill remain required for disaster-recovery readiness.
+the final Docker images; portable copies exclude credentials. The PEIR volume
+archive was restored into an isolated temporary volume and passed SQLite
+`integrity_check=ok`. This closes local backup capture and restore verification;
+off-device/encrypted storage remains required for disaster-recovery readiness.
 
 ### Remaining genuine gates
 
@@ -376,7 +377,8 @@ drill remain required for disaster-recovery readiness.
 3. Explicit Edge pilot activation approval, followed by deployment-specific
    sustained-capacity, recovery, monitoring, and frozen Phase 2B baseline
    evidence.
-4. Encrypted off-device or offline backup copy plus a restore drill.
+4. Encrypted off-device or offline backup copy; the local restore drill has
+   passed but no separate recovery target is configured.
 
 The system is locally healthy at the PEIR service-safety layer and the KINGS
 Edge artifact is tested and reproducible. Full Edge operational readiness is

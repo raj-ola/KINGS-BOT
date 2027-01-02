@@ -125,6 +125,7 @@ outcome reconciliation, Edge activation, sustained target capacity, and Phase
 | EV-085 | KINGS and PEIR process sweep | Docker runtime | One init plus one application process per container; KINGS healthy and not restarted; no Edge container | PASS |
 | EV-086 | Final local backup set | `C:\Users\user\Documents\Codex\_backups\KINGS_EDGE_PEIR_FULL_20270102_1125` and preserved copy | 381 hashed portable files, PEIR volume/image archives, KINGS runtime data; secrets excluded | PASS — local only |
 | EV-087 | Final release verdict | Master status and full-system audit | PEIR local safety readiness PASS; KINGS Edge artifact PASS/not activated; full Edge operational readiness NOT READY | VERIFIED |
+| EV-088 | Final PEIR backup restore drill | `peir-data-volume-final2.tar.gz` and temporary restore volume `peir-data-restore-check-20270102-1125` | Archive extracted; SQLite `PRAGMA integrity_check` returned `ok`; temporary volume removed after check | PASS — local restore |
 
 The final evidence verdict is unchanged at the operational boundary: local
 PEIR service readiness and recurrence prevention are verified, but formal PEIR

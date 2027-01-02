@@ -36,8 +36,9 @@ The final images archive includes `peir:dev` from the pushed PEIR release,
 `peir:release-final5-20270102`, `kings:local`, and the tested but inactive
 `kings-edge:full-audit-20270102` artifact. The PEIR volume archive was created
 from the live named volume after the final readiness check. A read-only archive
-listing and restore check are still required before treating disaster recovery
-as closed; no off-device target was configured by this task.
+listing and restore check passed: the archive restored into a temporary volume
+and SQLite returned `integrity_check=ok`; the temporary volume was removed.
+No off-device target was configured by this task.
 
 The CSV intentionally excludes this narrative manifest document and the CSV
 itself to avoid a self-referential hash cycle; the excluded narrative remains
