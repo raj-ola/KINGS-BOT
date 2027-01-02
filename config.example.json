@@ -1,7 +1,13 @@
 {
+  "peir_export_path": "/peir-export/edge-performance.jsonl",
+  "peir_export_max_bytes": 8388608,
   "evidence_db_path": "edge-refiner/evidence.sqlite3",
   "report_dir": "edge-refiner/reports",
   "min_sample_size": 30,
   "stale_after_seconds": 90,
-  "bot_name": "kings-edge-refiner"
+  "interval_seconds": 300,
+  "run_timeout_seconds": 60,
+  "run_retention_days": 30,
+  "bot_name": "kings-edge-refiner",
+  "api_token": null
 }

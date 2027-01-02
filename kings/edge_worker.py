@@ -1,7 +1,7 @@
 """Bounded recurring runner for the isolated KINGS Edge Refiner.
 
-The worker has one input (the KINGS SQLite database opened read-only) and two
-outputs (its own evidence database and latest report files).  It deliberately
+    The worker has one input (a read-only PEIR JSON/JSONL export) and two
+    outputs (its own evidence database and latest report files). It deliberately
 does not import KINGS manager, strategy, execution, or deployment modules.
 """
 
@@ -14,6 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from .edge_refiner import EdgeRefiner, EdgeRefinerConfig, utc_now
+
+
+class EdgeRunCancelled(RuntimeError):
+    """Raised when a timed-out pass is asked to stop before publishing output."""
 
 
 def _age_seconds(value: str | None) -> float | None:
@@ -45,11 +49,11 @@ class EdgeRefinerWorker:
         self._last_run: dict[str, Any] | None = None
         self._consecutive_failures = 0
 
-    def run_once(self) -> dict[str, Any]:
+    def run_once(self, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Collect one batch and write one latest-only report.
 
         A concurrent invocation is skipped rather than queued.  This keeps a
-        slow or blocked SQLite read from creating a backlog or duplicate work.
+        slow or blocked export read from creating a backlog or duplicate work.
         """
         if not self._run_lock.acquire(blocking=False):
             return {"status": "SKIPPED_OVERLAP", "observation_only": True}
@@ -58,14 +62,28 @@ class EdgeRefinerWorker:
         started_clock = time.perf_counter()
         with self._state_lock:
             self._running = True
-        source = Path(self.config.source_db_path).resolve()
-        dataset_id = "kings-sqlite"
+        source = Path(self.config.peir_export_path).resolve()
+        dataset_id = "peir-edge-export"
         try:
+            if cancel_event and cancel_event.is_set():
+                raise EdgeRunCancelled("Edge Refiner pass cancelled before collection")
             if not source.is_file():
-                raise FileNotFoundError("KINGS source database is unavailable")
-            counts = self.refiner.ingest_kings_sqlite(source, dataset_id=dataset_id)
+                raise FileNotFoundError("PEIR read-only JSON/JSONL export is unavailable")
+            if source.suffix.lower() not in {".json", ".jsonl"}:
+                raise ValueError("PEIR export must use .json or .jsonl")
+            counts = self.refiner.ingest_peir_export(
+                source,
+                dataset_id=dataset_id,
+                max_bytes=self.config.peir_export_max_bytes,
+            )
+            if cancel_event and cancel_event.is_set():
+                raise EdgeRunCancelled("Edge Refiner pass cancelled before report publication")
             report = self.refiner.report()
+            if cancel_event and cancel_event.is_set():
+                raise EdgeRunCancelled("Edge Refiner pass cancelled before report publication")
             report_paths = self.refiner.write_reports(report)
+            if cancel_event and cancel_event.is_set():
+                raise EdgeRunCancelled("Edge Refiner pass cancelled before success recording")
             finished_at = utc_now()
             duration_ms = round((time.perf_counter() - started_clock) * 1000, 3)
             run_id = self.refiner.store.record_run(
@@ -75,7 +93,7 @@ class EdgeRefinerWorker:
                 duration_ms=duration_ms,
                 source_path=str(source),
                 dataset_id=dataset_id,
-                ingested_count=sum(counts.values()),
+                ingested_count=int(counts.get("RECORDS", 0)),
                 report_fingerprint=report.get("evidence_fingerprint"),
                 retention_days=self.config.run_retention_days,
             )
@@ -87,6 +105,7 @@ class EdgeRefinerWorker:
                 "finished_at": finished_at,
                 "duration_ms": duration_ms,
                 "ingested": counts,
+                "source_kind": "PEIR_READ_ONLY_JSON_EXPORT",
                 "evidence_fingerprint": report.get("evidence_fingerprint"),
                 "report_json": str(report_paths[0]),
                 "report_markdown": str(report_paths[1]),
@@ -136,6 +155,20 @@ class EdgeRefinerWorker:
                 self._running = False
             self._run_lock.release()
 
+    def mark_timeout(self, timeout_seconds: int) -> dict[str, Any]:
+        """Immediately degrade readiness while cooperative cancellation settles."""
+        result = {
+            "status": "FAILED",
+            "observation_only": True,
+            "run_id": None,
+            "error_type": "TimeoutError",
+            "error_message": f"Edge Refiner pass exceeded {timeout_seconds}s",
+        }
+        with self._state_lock:
+            self._last_run = result
+            self._consecutive_failures += 1
+        return result
+
     def health(self) -> dict[str, Any]:
         with self._state_lock:
             last_run = dict(self._last_run) if self._last_run else None
@@ -156,11 +189,20 @@ class EdgeRefinerWorker:
             "last_run_age_seconds": age,
             "max_ready_age_seconds": max_age,
             "consecutive_failures": failures,
-            "source_db_path": self.config.source_db_path,
+            "source_kind": "PEIR_READ_ONLY_JSON_EXPORT",
+            "peir_export_path": self.config.peir_export_path,
+            "peir_export_max_bytes": self.config.peir_export_max_bytes,
             "evidence_db_path": self.config.evidence_db_path,
             "report_dir": self.config.report_dir,
             "interval_seconds": self.config.interval_seconds,
-            "note": "Reports and proposals never modify KINGS strategy, risk, credentials, or execution state.",
+            "retention_days": self.config.run_retention_days,
+            "single_flight": True,
+            "no_peir_writes": True,
+            "no_orders": True,
+            "no_strategy_changes": True,
+            "automatic_recommendations": False,
+            "api_auth_configured": bool(self.config.api_token),
+            "note": "Only a read-only PEIR JSON/JSONL export is consumed; reports never modify PEIR, KINGS strategy, risk, credentials, or execution state.",
         }
 
     def latest_report(self) -> dict[str, Any] | None:

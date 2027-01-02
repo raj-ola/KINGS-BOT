@@ -1,0 +1,35 @@
+FROM python:3.12.16-slim-trixie@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    KINGS_EDGE_DATA_PATHS=/edge-data
+
+WORKDIR /app
+
+COPY requirements-edge.txt requirements-edge.lock ./
+RUN pip install --no-cache-dir --require-hashes -r requirements-edge.lock \
+    && groupadd --system kings \
+    && useradd --system --gid kings --home-dir /app kings \
+    && mkdir -p /app/kings /app/scripts /edge-data /peir-export \
+    && chown -R kings:kings /app /edge-data /peir-export
+
+# Copy only the dedicated Edge runtime, not KINGS strategy, exchange, or UI modules.
+COPY --chown=kings:kings kings/__init__.py ./kings/__init__.py
+COPY --chown=kings:kings kings/edge_contract.py ./kings/edge_contract.py
+COPY --chown=kings:kings kings/edge_refiner.py ./kings/edge_refiner.py
+COPY --chown=kings:kings kings/edge_service.py ./kings/edge_service.py
+COPY --chown=kings:kings kings/edge_worker.py ./kings/edge_worker.py
+COPY --chown=kings:kings scripts/edge_preflight.py ./scripts/edge_preflight.py
+COPY --chown=kings:kings README.md .env.example config.example.json ./
+COPY docker-entrypoint-edge.sh /usr/local/bin/docker-entrypoint-edge.sh
+RUN chmod 0755 /usr/local/bin/docker-entrypoint-edge.sh
+
+EXPOSE 8081
+
+# Readiness requires the protected API token and one successful bounded pass.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=3 \
+  CMD python -c "import os,urllib.request; token=os.environ.get('KINGS_EDGE_API_TOKEN',''); request=urllib.request.Request('http://127.0.0.1:8081/ready',headers={'Authorization':f'Bearer {token}'}); urllib.request.urlopen(request,timeout=4)" || exit 1
+
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint-edge.sh"]
+CMD ["uvicorn", "kings.edge_service:app", "--host", "0.0.0.0", "--port", "8081"]

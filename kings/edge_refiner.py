@@ -1,9 +1,11 @@
 """Isolated, observation-only Edge Refiner for KINGS.
 
 This module deliberately has no imports from strategy, manager, execution, or
-deployment code.  It reads a KINGS SQLite database in read-only mode and writes
-only to its own evidence database and report directory.  It cannot place,
-change, or cancel orders and it never edits KINGS configuration.
+deployment code. Its recurring input is an owner-approved PEIR JSON/JSONL
+export and it writes only to its own evidence database and report directory.
+It cannot place, change, or cancel orders and it never edits KINGS
+configuration. The explicit SQLite adapter is retained only for isolated,
+one-shot diagnostics and is not part of the recurring service boundary.
 """
 
 from __future__ import annotations
@@ -19,8 +21,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-REFINER_VERSION = "1.1.0"
-EVIDENCE_SCHEMA_VERSION = "1.1"
+from .edge_contract import EdgeSnapshotValidation, validate_peir_edge_snapshot
+
+REFINER_VERSION = "1.3.0"
+EVIDENCE_SCHEMA_VERSION = "1.2"
 APPROVED_SYMBOLS = {"NEARUSDT", "AAVEUSDT"}
 APPROVED_DIRECTIONS = {"LONG", "SHORT"}
 LIFECYCLE_EVENT_TYPES = (
@@ -49,8 +53,10 @@ def utc_now() -> str:
 @dataclass(frozen=True)
 class EdgeRefinerConfig:
     source_db_path: str = "/data/kings.sqlite3"
-    evidence_db_path: str = "edge-refiner/evidence.sqlite3"
-    report_dir: str = "edge-refiner/reports"
+    peir_export_path: str = "/peir-export/edge-performance.jsonl"
+    peir_export_max_bytes: int = 8 * 1024 * 1024
+    evidence_db_path: str = "/edge-data/evidence.sqlite3"
+    report_dir: str = "/edge-data/reports"
     min_sample_size: int = 30
     stale_after_seconds: int = 90
     interval_seconds: int = 300
@@ -58,6 +64,7 @@ class EdgeRefinerConfig:
     run_retention_days: int = 30
     keep_report_history: bool = False
     bot_name: str = "kings-edge-refiner"
+    api_token: str | None = None
 
     @classmethod
     def from_env(cls) -> "EdgeRefinerConfig":
@@ -70,6 +77,10 @@ class EdgeRefinerConfig:
 
         return cls(
             source_db_path=os.getenv("KINGS_EDGE_SOURCE_DB", cls.source_db_path),
+            peir_export_path=os.getenv("KINGS_EDGE_PEIR_EXPORT", cls.peir_export_path),
+            peir_export_max_bytes=integer(
+                "KINGS_EDGE_PEIR_EXPORT_MAX_BYTES", cls.peir_export_max_bytes, minimum=1024
+            ),
             evidence_db_path=os.getenv("KINGS_EDGE_EVIDENCE_DB", cls.evidence_db_path),
             report_dir=os.getenv("KINGS_EDGE_REPORT_DIR", cls.report_dir),
             min_sample_size=integer("KINGS_EDGE_MIN_SAMPLE", cls.min_sample_size),
@@ -79,6 +90,7 @@ class EdgeRefinerConfig:
             run_retention_days=integer("KINGS_EDGE_RUN_RETENTION_DAYS", cls.run_retention_days),
             keep_report_history=os.getenv("KINGS_EDGE_KEEP_REPORT_HISTORY", "false").lower() in {"1", "true", "yes"},
             bot_name=os.getenv("KINGS_EDGE_BOT_NAME", cls.bot_name),
+            api_token=os.getenv("KINGS_EDGE_API_TOKEN") or None,
         )
 
 
@@ -212,6 +224,25 @@ class EdgeEvidenceStore:
         );
         CREATE INDEX IF NOT EXISTS idx_edge_refiner_runs_started
           ON refiner_runs(started_at);
+        CREATE TABLE IF NOT EXISTS peir_snapshots(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          dataset_id TEXT NOT NULL,
+          snapshot_id TEXT NOT NULL UNIQUE,
+          raw_hash TEXT NOT NULL,
+          source_bot TEXT,
+          edge_id TEXT,
+          edge_version TEXT,
+          measured_at TEXT,
+          validation_status TEXT NOT NULL,
+          provenance_status TEXT NOT NULL,
+          accepted INTEGER NOT NULL,
+          source_cursor TEXT,
+          normalized_json TEXT NOT NULL,
+          validation_json TEXT NOT NULL,
+          ingested_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_peir_snapshots_measured
+          ON peir_snapshots(measured_at);
         """)
         self._ensure_column("evidence_events", "validity_status", "TEXT NOT NULL DEFAULT 'VALID'")
         self._ensure_column("evidence_events", "is_stale", "INTEGER NOT NULL DEFAULT 0")
@@ -233,10 +264,7 @@ class EdgeEvidenceStore:
              int(ingested_count), report_fingerprint, error_type,
              (error_message or "")[:500] or None),
         )
-        cutoff = datetime.now(timezone.utc).timestamp() - (max(1, retention_days) * 86400)
-        cutoff_iso = datetime.fromtimestamp(cutoff, timezone.utc).isoformat()
-        self.db.execute("DELETE FROM refiner_runs WHERE started_at < ?", (cutoff_iso,))
-        self.db.commit()
+        self.prune_retention(retention_days)
         return int(cur.lastrowid)
 
     def latest_run(self) -> dict[str, Any] | None:
@@ -249,6 +277,27 @@ class EdgeEvidenceStore:
         columns = {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")}
         if column not in columns:
             self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+    def prune_retention(self, retention_days: int = 30) -> dict[str, int]:
+        """Bound local evidence history without touching any source system."""
+        if retention_days < 1:
+            raise ValueError("retention_days must be at least 1")
+        cutoff = datetime.now(timezone.utc).timestamp() - (retention_days * 86400)
+        cutoff_iso = datetime.fromtimestamp(cutoff, timezone.utc).isoformat()
+        deleted: dict[str, int] = {}
+        for table, column in (
+            ("evidence_events", "created_at"),
+            ("peir_snapshots", "ingested_at"),
+            ("proposals", "created_at"),
+            ("refiner_runs", "started_at"),
+            ("audit_log", "created_at"),
+        ):
+            cursor = self.db.execute(
+                f"DELETE FROM {table} WHERE {column} < ?", (cutoff_iso,)
+            )
+            deleted[table] = cursor.rowcount
+        self.db.commit()
+        return deleted
 
     def append(self, event: Mapping[str, Any], *, dataset_id: str, source_kind: str,
                source_id: str | None = None) -> bool:
@@ -295,6 +344,106 @@ class EdgeEvidenceStore:
 
     def events(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self.db.execute("SELECT * FROM evidence_events ORDER BY id")]
+
+    def ingest_peir_snapshot(
+        self,
+        snapshot: Mapping[str, Any],
+        *,
+        dataset_id: str,
+        source_cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """Validate and append one PEIR snapshot without overwriting history."""
+        validation: EdgeSnapshotValidation = validate_peir_edge_snapshot(snapshot)
+        existing = self.db.execute(
+            "SELECT raw_hash FROM peir_snapshots WHERE snapshot_id=?",
+            (validation.snapshot_key,),
+        ).fetchone()
+        if existing:
+            action = "PEIR_SNAPSHOT_DUPLICATE" if existing["raw_hash"] == validation.raw_hash else "PEIR_SNAPSHOT_CONFLICT"
+            self.db.execute(
+                "INSERT INTO audit_log(action,event_id,detail_json,created_at) VALUES(?,?,?,?)",
+                (action, validation.snapshot_key, _json({
+                    "dataset_id": dataset_id,
+                    "source_cursor": source_cursor,
+                    "raw_hash": validation.raw_hash,
+                }), utc_now()),
+            )
+            self.db.commit()
+            return {"result": "DUPLICATE" if action.endswith("DUPLICATE") else "CONFLICT",
+                    "snapshot_id": validation.snapshot_key, "validation": validation.as_dict()}
+
+        self.db.execute(
+            """
+            INSERT INTO peir_snapshots
+              (dataset_id,snapshot_id,raw_hash,source_bot,edge_id,edge_version,
+               measured_at,validation_status,provenance_status,accepted,source_cursor,
+               normalized_json,validation_json,ingested_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                dataset_id,
+                validation.snapshot_key,
+                validation.raw_hash,
+                validation.normalized.get("source_bot"),
+                validation.normalized.get("edge_id"),
+                validation.normalized.get("edge_version"),
+                validation.normalized.get("measured_at"),
+                validation.validation_status,
+                validation.provenance_status,
+                int(validation.accepted),
+                source_cursor,
+                _json(validation.normalized),
+                _json(validation.as_dict()),
+                utc_now(),
+            ),
+        )
+        self.db.execute(
+            "INSERT INTO audit_log(action,event_id,detail_json,created_at) VALUES(?,?,?,?)",
+            (
+                "PEIR_SNAPSHOT_ACCEPT" if validation.accepted else "PEIR_SNAPSHOT_REJECT",
+                validation.snapshot_key,
+                _json({
+                    "dataset_id": dataset_id,
+                    "source_cursor": source_cursor,
+                    "validation_status": validation.validation_status,
+                    "provenance_status": validation.provenance_status,
+                }),
+                utc_now(),
+            ),
+        )
+        self.db.commit()
+        return {"result": "ACCEPTED" if validation.accepted else "REJECTED",
+                "snapshot_id": validation.snapshot_key, "validation": validation.as_dict()}
+
+    def peir_snapshot_summary(self) -> dict[str, Any]:
+        rows = self.db.execute(
+            "SELECT validation_status,provenance_status,accepted,COUNT(*) AS n "
+            "FROM peir_snapshots GROUP BY validation_status,provenance_status,accepted"
+        ).fetchall()
+        fingerprint_rows = self.db.execute(
+            "SELECT dataset_id,snapshot_id,raw_hash,source_bot,edge_id,edge_version,"
+            "measured_at,validation_status,provenance_status,accepted,source_cursor,"
+            "normalized_json,validation_json FROM peir_snapshots ORDER BY id"
+        ).fetchall()
+        snapshot_fingerprint = hashlib.sha256(
+            _json([dict(row) for row in fingerprint_rows]).encode("utf-8")
+        ).hexdigest()
+        summary = {
+            "total": self.db.execute("SELECT COUNT(*) FROM peir_snapshots").fetchone()[0],
+            "unique_snapshot_ids": self.db.execute("SELECT COUNT(DISTINCT snapshot_id) FROM peir_snapshots").fetchone()[0],
+            "groups": [dict(row) for row in rows],
+            "dataset_ids": [row[0] for row in self.db.execute(
+                "SELECT DISTINCT dataset_id FROM peir_snapshots ORDER BY dataset_id"
+            ).fetchall()],
+            "evidence_fingerprint": snapshot_fingerprint,
+            "duplicate_count": self.db.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action='PEIR_SNAPSHOT_DUPLICATE'"
+            ).fetchone()[0],
+            "conflict_count": self.db.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action='PEIR_SNAPSHOT_CONFLICT'"
+            ).fetchone()[0],
+        }
+        return summary
 
     def save_proposal(self, proposal: Mapping[str, Any]) -> int:
         missing = [field for field in PROPOSAL_FIELDS if field not in proposal]
@@ -357,7 +506,11 @@ class KingsSQLiteReader:
 
 
 class EdgeRefiner:
-    """One-shot collector/report builder. No background loop is provided."""
+    """Observation-only collector/report builder.
+
+    The recurring worker uses the PEIR JSON/JSONL export path. The KINGS
+    SQLite adapter remains available for explicit one-shot diagnostics only.
+    """
 
     def __init__(self, config: EdgeRefinerConfig | None = None, store: EdgeEvidenceStore | None = None):
         self.config = config or EdgeRefinerConfig.from_env()
@@ -374,6 +527,89 @@ class EdgeRefiner:
                               source_id=str(record.get("source_id")) if record.get("source_id") is not None else None)
             counts[record.get("event_type", "OBSERVATION")] += 1
         return dict(counts)
+
+    def ingest_peir_snapshots(
+        self,
+        records: Iterable[Mapping[str, Any]],
+        *,
+        dataset_id: str = "peir-edge-performance",
+        source_cursor: str | None = None,
+    ) -> dict[str, int]:
+        """Ingest a supplied read-only PEIR projection into local evidence."""
+        counts = Counter()
+        for record in records:
+            result = self.store.ingest_peir_snapshot(
+                record, dataset_id=dataset_id, source_cursor=source_cursor,
+            )
+            counts[result["result"]] += 1
+        return dict(counts)
+
+    def ingest_peir_export(
+        self,
+        export_path: str | Path,
+        *,
+        dataset_id: str = "peir-edge-export",
+        source_cursor_prefix: str = "export-row",
+        max_bytes: int = 8 * 1024 * 1024,
+    ) -> dict[str, Any]:
+        """Ingest a bounded JSON or JSONL PEIR export from a read-only file.
+
+        The export is parsed locally; this method performs no network access.
+        A top-level list, one snapshot object, or ``{"snapshots": [...]}`` is
+        accepted. Unknown fields are not persisted, but the complete supplied
+        record is represented by the raw input hash.
+        """
+        path = Path(export_path).resolve()
+        size = path.stat().st_size
+        if size > max_bytes:
+            raise ValueError(f"PEIR export exceeds the {max_bytes}-byte limit")
+        text = path.read_text(encoding="utf-8")
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            records = []
+            for line_number, line in enumerate(text.splitlines(), start=1):
+                if not line.strip():
+                    continue
+                try:
+                    records.append(json.loads(line))
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"invalid JSONL at line {line_number}") from exc
+        else:
+            if isinstance(payload, dict) and isinstance(payload.get("snapshots"), list):
+                records = payload["snapshots"]
+            elif isinstance(payload, list):
+                records = payload
+            else:
+                records = [payload]
+        if not all(isinstance(record, Mapping) for record in records):
+            raise ValueError("PEIR export must contain snapshot objects")
+        if not records:
+            raise ValueError("PEIR export contains no snapshot records")
+
+        counts = Counter()
+        for index, record in enumerate(records):
+            result = self.store.ingest_peir_snapshot(
+                record,
+                dataset_id=dataset_id,
+                source_cursor=f"{source_cursor_prefix}:{index}",
+            )
+            counts[result["result"]] += 1
+        counts["RECORDS"] = len(records)
+        rejected = int(counts.get("REJECTED", 0))
+        conflicts = int(counts.get("CONFLICT", 0))
+        if rejected or conflicts:
+            problems = []
+            if rejected:
+                problems.append(f"{rejected} rejected snapshot(s)")
+            if conflicts:
+                problems.append(f"{conflicts} conflicting snapshot(s)")
+            raise ValueError("PEIR export failed closed validation: " + ", ".join(problems))
+        return {
+            **dict(counts),
+            "source_path": str(path),
+            "source_hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        }
 
     def ingest_kings_sqlite(self, source_path: str | Path, *, dataset_id: str = "kings-sqlite") -> dict[str, int]:
         """Read known KINGS tables without opening them for writes."""
@@ -447,7 +683,10 @@ class EdgeRefiner:
             source.close()
 
     def _metric_rows(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        dimensions = ("symbol", "direction", "timeframe", "setup_method", "regime", "provider")
+        dimensions = (
+            "execution_class", "symbol", "direction", "timeframe",
+            "setup_method", "regime", "provider",
+        )
         provider_events = [event for event in events if event["event_type"] in {"PROVIDER_HEALTH", "STALE_INPUT", "PROVIDER_OBSERVATION"}]
         health_issues = sorted({
             event.get("validity_status", "INCOMPLETE")
@@ -458,7 +697,14 @@ class EdgeRefiner:
         for event in events:
             if event["event_type"] not in {"CONFIRMED_OUTCOME", "PAPER_OUTCOME", "ACCEPTED_QUALIFIED", "INVALIDATED", "EXPIRED", "MISSED", "NEAR_MISS"}:
                 continue
-            grouped[tuple(event.get(d) or "UNKNOWN" for d in dimensions)].append(event)
+            event_type = event.get("event_type")
+            execution_class = (
+                "CONFIRMED" if event_type == "CONFIRMED_OUTCOME"
+                else "PAPER" if event_type == "PAPER_OUTCOME"
+                else "OBSERVATION"
+            )
+            values = {"execution_class": execution_class, **event}
+            grouped[tuple(values.get(d) or "UNKNOWN" for d in dimensions)].append(event)
         rows = []
         for key, group in sorted(grouped.items(), key=lambda item: tuple(map(str, item[0]))):
             outcomes = [e for e in group if e.get("event_type") in {"CONFIRMED_OUTCOME", "PAPER_OUTCOME"} and e.get("outcome")]
@@ -686,6 +932,7 @@ class EdgeRefiner:
 
     def report(self, *, evidence_window: str = "all") -> dict[str, Any]:
         events = self.store.events()
+        peir_intake = self.store.peir_snapshot_summary()
         counts = Counter(event["event_type"] for event in events)
         metrics = self._metric_rows(events)
         calibration = self._calibration_report(events)
@@ -696,9 +943,10 @@ class EdgeRefiner:
             dataset_hashes[dataset_id] = hashlib.sha256(
                 _json(dataset_events).encode("utf-8")
             ).hexdigest()
-        evidence_fingerprint = hashlib.sha256(
-            _json(events).encode("utf-8")
-        ).hexdigest()
+        evidence_fingerprint = hashlib.sha256(_json({
+            "events": events,
+            "peir_snapshot_fingerprint": peir_intake["evidence_fingerprint"],
+        }).encode("utf-8")).hexdigest()
         explicit = dict(counts)
         for name in (*LIFECYCLE_EVENT_TYPES, *OUTCOME_EVENT_TYPES, *HEALTH_EVENT_TYPES, "ALERT_DELIVERY"):
             explicit.setdefault(name, 0)
@@ -710,9 +958,17 @@ class EdgeRefiner:
             "proposal_version": "1.0.0", "baseline_version": "UNPINNED",
             "observation_only": True, "evidence_window": evidence_window,
             "approved_symbols": sorted(APPROVED_SYMBOLS), "directions": ["LONG", "SHORT"],
-            "dataset_ids": sorted({e["dataset_id"] for e in events}),
-            "dataset_hashes": dataset_hashes, "evidence_fingerprint": evidence_fingerprint,
+            "dataset_ids": sorted({e["dataset_id"] for e in events} | set(peir_intake["dataset_ids"])),
+            "dataset_hashes": {
+                **dataset_hashes,
+                **({"peir_snapshots": peir_intake["evidence_fingerprint"]} if peir_intake["total"] else {}),
+            },
+            "evidence_fingerprint": evidence_fingerprint,
             "event_counts": explicit,
+            "peir_snapshot_intake": peir_intake,
+            "collection_mode": "PEIR_READ_ONLY_JSON_EXPORT",
+            "retention_days": self.config.run_retention_days,
+            "automatic_recommendations": False,
             "deterministic_summary": summary,
             "event_coverage": {"unavailable_in_source": unavailable}, "metrics": metrics,
             "calibration": calibration,

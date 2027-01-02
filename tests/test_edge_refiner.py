@@ -55,6 +55,21 @@ def test_long_short_symmetry_and_insufficient_samples(tmp_path):
         refiner.store.close()
 
 
+def test_metrics_keep_confirmed_and_paper_cohorts_separate(tmp_path):
+    refiner = make_refiner(tmp_path, minimum=1)
+    try:
+        refiner.ingest_records([
+            {"event_type": "CONFIRMED_OUTCOME", "symbol": "NEARUSDT", "side": "LONG", "engine": "4H", "method": "M", "outcome": "WIN"},
+            {"event_type": "PAPER_OUTCOME", "symbol": "NEARUSDT", "side": "LONG", "engine": "4H", "method": "M", "outcome": "LOSS", "paper_simulation": True},
+        ], dataset_id="mixed-cohort")
+        metrics = refiner.report()["metrics"]
+        assert {(row["execution_class"], row["outcome_sample"], row["win_rate"]) for row in metrics} == {
+            ("CONFIRMED", 1, 1.0), ("PAPER", 1, 0.0),
+        }
+    finally:
+        refiner.store.close()
+
+
 def test_missing_stale_provider_failure_and_runtime_fields_are_retained(tmp_path):
     refiner = make_refiner(tmp_path)
     try:

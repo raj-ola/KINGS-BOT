@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kings.edge_refiner import EdgeRefiner, EdgeRefinerConfig
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--kings-db", required=True)
+parser.add_argument("--peir-export", required=True,
+                    help="read-only PEIR .json or .jsonl export")
 parser.add_argument("--evidence-db", default=None)
 parser.add_argument("--report-dir", default=None)
 parser.add_argument("--stale-after-seconds", type=int, default=None,
@@ -23,6 +24,8 @@ parser.add_argument("--expiry-date")
 args = parser.parse_args()
 base = EdgeRefinerConfig.from_env()
 config = EdgeRefinerConfig(
+    peir_export_path=args.peir_export,
+    peir_export_max_bytes=base.peir_export_max_bytes,
     evidence_db_path=args.evidence_db or base.evidence_db_path,
     report_dir=args.report_dir or base.report_dir,
     min_sample_size=base.min_sample_size,
@@ -31,7 +34,10 @@ config = EdgeRefinerConfig(
 )
 refiner = EdgeRefiner(config)
 try:
-    counts = refiner.ingest_kings_sqlite(args.kings_db)
+    counts = refiner.ingest_peir_export(
+        args.peir_export,
+        max_bytes=config.peir_export_max_bytes,
+    )
     report = refiner.report()
     proposal_args = (args.proposal_weakness, args.proposed_change, args.affected_component, args.review_date, args.expiry_date)
     if any(proposal_args) and not all(proposal_args):

@@ -138,9 +138,9 @@ Never commit `.env`, exchange credentials, Telegram tokens or provider secrets. 
 
 ## Independent KINGS Edge Engine
 
-The Edge Engine is a separate observation-only process for KINGS. It reads the
-KINGS SQLite database through a read-only mount and writes only to its own
-evidence database and report volume. It does not import `manager`, `strategy`,
+The Edge Engine is a separate observation-only process for KINGS. Its recurring
+container input is an owner-approved PEIR JSON/JSONL export on a read-only
+mount; it writes only to its own evidence database and report volume. It does not import `manager`, `strategy`,
 execution, credential, or deployment code. It cannot place, modify, or cancel
 orders, and its reports never rewrite KINGS rules or risk limits.
 
@@ -152,6 +152,14 @@ files by default so higher-frequency operation does not create unbounded
 report-file buildup. The append-only `refiner_runs` table retains bounded run
 health history.
 
+Phase 2A runs in the approved local-Docker operating mode: KINGS-only,
+read-only PEIR JSON/JSONL export, five-minute bounded single-flight collection,
+separate Edge evidence volume, and 30-day local retention. Each export record
+is contract-validated, raw-hashed and stored with provenance, source-cursor,
+duplicate and conflict audit records. The worker fails closed when the export
+is missing or invalid. It has no PEIR write path, order path, strategy/config
+writer, or automatic recommendation path.
+
 Calibration is descriptive and evidence-gated. It keeps confirmed and paper
 outcomes separate, reports sample size, Wilson 95% win-rate bounds, gross R
 expectancy when the source contains enough risk fields, profit factor, maximum
@@ -160,8 +168,8 @@ claim profitability, or change a strategy automatically.
 
 See `EDGE_REFINER_RUNBOOK.md` for the one-shot and separate-container
 deployment commands. The Edge Engine should be deployed only after its image,
-health endpoints, read-only source mount, separate writable volume, and latest
-successful pass have been verified on the target KINGS host.
+health endpoints, read-only PEIR export mount, separate writable evidence
+volume, preflight, and latest successful pass have been verified locally.
 
 ## KINGS V1.1 strategy and context expansion (implementation status)
 

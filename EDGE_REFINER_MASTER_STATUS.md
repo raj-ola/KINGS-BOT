@@ -1,0 +1,328 @@
+# EDGE REFINER — MASTER STATUS
+
+**Governing roadmap:** `C:\Users\user\Downloads\EDGE_REFINER_FULL_MASTER_ROADMAP.md`  
+**Current phase:** Stage 10 bounded operational-readiness verification — PEIR runtime verified; Edge pilot not activated  
+**Phase status:** `PARTIAL — HISTORICAL PROVIDER RECONCILIATION AND EDGE ACTIVATION OPEN`  
+**Current work package:** Full KINGS/PEIR audit, verified PEIR runtime replacement, provider reconciliation, backup, and release control  
+**Implementation status:** PEIR local runtime ready; KINGS Edge isolated artifact verified but not activated; independent provider outcome reconciliation remains open  
+**Last status verification:** 2027-01-02T10:34:20+01:00
+**Last verified commits/images:** KINGS Edge branch `codex/independent-edge-refinement` at `edcf1c7` with local changes uncommitted; PEIR source HEAD `2835a1a` dirty checkout; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:ca5e11638a754023d5b024ce67f425f2e71e994c289cc418a06492fcc40bf764`
+
+## Current decision
+
+Phase 1B audit, data-readiness assessment, pilot selection, security/governance
+review, implementation blueprint, and owner decision package are complete.
+
+PEIR is **live locally and ready at the service-safety layer** in persistent
+BloFin Demo mode and remains active and in scope as the intended authenticated
+handoff for future Edge Refiner work. After the approved bounded replacement,
+the corrected image returned `/live`, `/ready`, and `/health` 200; the verified
+residual row is `OPEN` with provider lookup `VERIFIED`. Formal final operational
+acceptance is **not verified**:
+the latest acceptance evidence remains `PASS_WITH_LATER_GATES_BLOCKED` and
+`NOT READY for final acceptance`. Prior runtime reports record 64 KINGS Edge
+performance snapshots, but they remain bot-attested/not independently verified
+and were not reproduced from the checked-in PEIR database in this closure.
+
+The live PEIR volume now contains genuine KINGS source records: 71
+bot-attested Edge snapshots, 45 execution-order rows, and 21 closed execution
+fragments. Eight closed fragments lack provider-realized P&L, and the live
+health payload reports unmatched orders/fills, so the outcome sample remains
+unreconciled and cannot be used for a frozen baseline.
+
+The conditional pilot recommendation is **KINGS only**. KINGS is the only
+in-scope bot and the objective is one dedicated KINGS Edge Refiner Engine
+first. All other bots remain paused and disconnected; no multi-bot pilot,
+shared multi-bot engine, or cross-bot evidence path is in scope. Existing local
+Edge artifacts are not activated.
+Prior runtime evidence recorded a connected KINGS→PEIR handoff with
+`endpoint_ready=true`, `edge_published=18`, zero consecutive publish failures,
+64 KINGS snapshots, and 64 unique snapshot identities. That evidence closed
+identity/timestamp reconciliation only; it did not verify provider outcomes or
+profitability, and the source rows were not reproducible from the checked-in
+database during this closure.
+
+The fresh PEIR Stage 3 no-network paper harness also passed all 8 disposable
+checks with zero network calls and zero email messages. It explicitly kept
+provider Demo execution blocked and returned
+`PASS_WITH_LATER_GATES_BLOCKED`; this closes only the local harness sub-gate.
+
+The current handoff recheck found all six Phase 1B source reports and the
+previous KINGS-specific package present. The owner has now supplied an
+independent-review acceptance record and approved the hashed KINGS export.
+PEIR's formal operational acceptance and clean accepted release remain open.
+
+The 2027-01-01T20:34:14+01:00 blocker-resolution check found the same
+controlling PEIR state: local core verified, formal acceptance open, and the
+PEIR checkout dirty. The status remains blocked because changing it would be
+an unsupported acceptance claim.
+
+The local KINGS Edge implementation sequence then progressed through build and
+isolated verification: authenticated endpoints were added, the dedicated image
+was built, preflight passed, the corrected focused Edge suite passed 33/33, the
+full suite passed 262/262, and a disposable synthetic preflight/runner pass
+accepted two records. Stage 09 independent review found five local findings;
+all were corrected and retested, with no remaining local Critical/High finding.
+These are pipeline/build results only; no PEIR or KINGS runtime was changed.
+
+The Stage 09 independent implementation audit then inspected the actual Edge
+source, configuration, tests, and evidence. It found five local findings,
+including two High validation/readiness defects; all five were corrected and
+retested. The separate reviewer reported no remaining local Critical/High
+implementation defect. This closes the local implementation-audit gate only;
+it does not close PEIR formal acceptance, outcome evidence, target-environment
+proof, or owner operational acceptance.
+
+The Stage 09 release-provenance follow-up added a complete Linux/amd64
+transitive dependency lock, validated it with pip `--require-hashes`, and
+rebuilt the local image as `kings-edge:stage9-locked`. The image manifest was
+verified as `sha256:0c51d0e41e013e01d00ea3e4e411f9231358e18ec4b7d20af9165dcc18558ffb`.
+This closes the local dependency-lock/artifact gate for that target only; it
+does not constitute deployment or target-runtime evidence.
+
+The owner then approved the PEIR reviewer acceptance, hashed KINGS export, and
+isolated Edge target verification. The 71-row export passed Edge preflight and
+one-shot ingestion. A disposable target ran with a read-only root, `network=none`,
+the PEIR bind mounted `RW=false`, a separate evidence volume, authenticated
+readiness, ten repeated successful passes, restart recovery, and a verified
+backup/restore drill. These results close the isolated Edge target evidence
+package only.
+
+Provider outcome reconciliation remains open. The live ledger contains 21
+closed execution fragments, currently 13 P&L values and 8 null values,
+duplicate position fragments, and unmatched provider activity. The direct
+BloFin Demo capture confirms a quantity/identity mismatch. The exact status
+and required resolution are in
+`KINGS_PROVIDER_OUTCOME_RECONCILIATION_REPORT_20270102.md`.
+
+The owner-approved BloFin Demo session was subsequently inspected read-only.
+It exposed 13 closed KINGS position-history rows and 39 trading-history rows.
+The normalized 13-row provider capture is hash-recorded, but exact PEIR joins
+remain blocked by quantity scale mismatches, duplicate provider identity, and
+missing stable provider IDs in the visible UI capture. No provider order
+control was used.
+
+The PEIR BloFin adapter/source audit and final focused regression suite passed
+55/55.
+BloFin contract-value math is already implemented and tested; the remaining
+failure is provider netting/ownership attribution between the current 5.2-
+contract provider position and the 60.8-contract KINGS entry row. No direct
+ledger correction or readiness-latch override is safe or authorized.
+
+The source-level recurrence control is now verified. The PEIR checkout contains
+deterministic residual attribution that requires a single matching
+`EXTERNAL_OFFSET_RESOLVED` activity, preserves raw ledger evidence, and fails
+closed when ownership cannot be proven. The focused PEIR BloFin/runtime suite
+passed `55/55`; the rebuilt `peir:netting-fix-20270102` image contains the
+helper and its fail-closed protection control, with embedded source hash
+`52F103CAD6189E12166C371271B8416732A79A093F1445ED9A292FC11063C47D`.
+The approved bounded runtime replacement is now complete. The running
+`peir:dev` image matches the audited source and the readiness latch is clear;
+no historical PEIR rows were rewritten and no orders or credentials were
+changed. Therefore recurrence prevention and local runtime safety are resolved,
+while historical provider reconciliation, formal acceptance, and Edge
+activation remain open.
+The release rule and evidence are recorded in
+`PEIR_NETTING_FIX_ARTIFACT_VERIFICATION_20270102.md`: source hash, embedded
+image hash, image manifest, focused tests, and running-image identity must all
+match before a future PEIR replacement can be considered ready.
+
+The consolidated full-system audit passed KINGS `262` tests and PEIR `339`
+tests with one PEIR skip, and it verified the local backup set, resource/process
+health, image parity, and read-only ledger state. The audit is recorded in
+`KINGS_EDGE_REFINER_FULL_SYSTEM_AUDIT_20270102.md`.
+
+## Current handoff closure
+
+The Phase 1B closure package is complete for the KINGS-only scope. The
+authoritative deliverables are:
+
+- `EDGE_REFINER_PHASE1B_CLOSURE.md`
+- `PEIR_FORMAL_ACCEPTANCE_EVIDENCE_MATRIX.md`
+- `KINGS_EDGE_REFINER_FINAL_ENGINEERING_DESIGN.md`
+- `KINGS_EDGE_REFINER_REQUIREMENT_TRACEABILITY.md`
+- `KINGS_EDGE_REFINER_INDEPENDENT_DESIGN_REVIEW.md`
+- `KINGS_EDGE_REFINER_IMPLEMENTATION_READINESS.md`
+- `KINGS_EDGE_REFINER_MASTER_EVIDENCE_REGISTER.md`
+- `KINGS_EDGE_REFINER_LIVE_PEIR_EVIDENCE_RECONCILIATION_20270102.md`
+- `PEIR_INDEPENDENT_REVIEWER_OWNER_ACCEPTANCE_20270102.md`
+- `KINGS_PEIR_EDGE_EXPORT_20270102_MANIFEST.md`
+- `KINGS_PROVIDER_OUTCOME_RECONCILIATION_REPORT_20270102.md`
+- `KINGS_EDGE_REFINER_FULL_SYSTEM_AUDIT_20270102.md`
+- `KINGS_EDGE_REFINER_BACKUP_MANIFEST_20270102.md`
+
+The prior 64/42/1/71/68 runtime figures remain report-attested. The checked-in
+PEIR database remains empty, but a read-only query of the running `peir:dev`
+volume now finds current KINGS source rows. These are genuine source records,
+not independent acceptance or performance proof. The live reconciliation
+result is recorded in `KINGS_EDGE_REFINER_LIVE_PEIR_EVIDENCE_RECONCILIATION_20270102.md`.
+PEIR formal acceptance remains `NOT VERIFIED`; the latest PEIR evidence and
+current readiness endpoint continue to show later gates blocked. The hashed
+export and isolated Edge target verification are now complete.
+
+The final design and Stage 09 implementation audit are complete. Stage 10
+bounded isolated verification is complete, and the approved PEIR runtime
+replacement is verified locally. Operational readiness for the Edge pilot
+remains `NOT READY` because provider outcomes are not independently reconciled,
+formal PEIR acceptance is not verified, and Edge has not been activated. No
+orders, strategies, or credentials were modified.
+
+## 14-stage execution position
+
+Stages 01–09 are complete for the current evidence state. The checked-in PEIR
+database remains empty, so the historical runtime counts are report-attested
+and not reproduced source-record counts. The final design now includes the
+required component, data-flow, trust-boundary, failure-boundary, metric,
+versioning, and validation controls.
+
+Before the current owner instruction, Stage 04 was blocked because the project
+contained only Phase 1B approval. The exact decision package was
+`KINGS_EDGE_REFINER_IMPLEMENTATION_APPROVAL_REQUEST.md`; the owner has now
+approved that bounded Stage 04 scope.
+
+## Stage 04 closure
+
+The owner explicitly approved getting through Stage 04 at
+`2027-01-01T23:07:38+01:00`. The Stage 04 baseline is recorded in
+`KINGS_EDGE_REFINER_IMPLEMENTATION_BASELINE.md`, including the exact file
+boundary, protected scope, current source hashes, pre-change test baseline,
+backup artifacts, rollback method, and the list of unrelated dirty/untracked
+paths preserved.
+
+Stage 05 implementation is present and documented in the approved worktree;
+the exact code was reused rather than redundantly rewritten. Stage 06 passed
+with one existing non-blocking dependency warning and unavailable optional
+static tools recorded in the test results. Stage 07 reproduced supported
+structural/formula claims, but performance validation remains blocked by absent
+independently reconciled closed outcomes and realized P&L. Stage 08 local
+security/resilience/resource controls passed. Stage 09 independently audited
+the actual implementation, fixed five findings, and retested with no unresolved
+local Critical/High finding. PEIR formal acceptance, genuine export evidence,
+independently reconciled outcomes, target-environment evidence, and operational
+activation remain separate gates.
+
+## Traceability register
+
+| Roadmap requirement | Evidence / status | Decision |
+|---|---|---|
+| Phase 1 discovery complete | `EDGE_REFINER_DEVELOPMENT_SEQUENCE_CLEAN.md` and prior KINGS discovery artifacts reviewed | Complete |
+| Preserve existing decisions | Prior interface, gap, access-audit, and runbook material reviewed; no source changes made | Complete |
+| Verify PEIR acceptance | Latest PEIR full-system and security reports state acceptance is still open/not ready | Blocked |
+| Fresh local PEIR harness | Stage 3 no-network paper harness: 8/8 checks passed; provider Demo execution blocked | Local sub-gate complete; formal acceptance remains blocked |
+| Verify PEIR edge evidence | Live read-only volume contains 71 KINGS Edge snapshots; checked-in source database remains empty | Genuine source presence verified; records remain BOT_ATTESTED and independent performance evidence is blocked |
+| Audit attribution and provenance | Live rows are attributed to KINGS; provider-position safety is degraded and reconciliation is incomplete | Attribution verified; provider reconciliation remains blocked |
+| Audit outcome readiness | Live ledger has 21 closed execution fragments, 13 provider P&L values, and 8 null values; direct provider capture confirms quantity/identity mismatches | Blocked for baseline/performance conclusions |
+| Evaluate pilot candidates | KINGS is the only in-scope candidate; paused/disconnected bots were not assessed | KINGS only; activation remains gated |
+| Owner approval | Owner explicitly approved the refreshed Phase 1B package at 2027-01-01T20:00:15+01:00 | Phase 1B gate closed; KINGS conditional pilot accepted |
+| Preserve project isolation | One dedicated KINGS engine; no shared multi-bot state or communication | Complete at design level |
+| Produce Phase 1B package | Six required reports created in `outputs` | Complete |
+| Produce KINGS design/readiness package | Prior package plus current final design, traceability, review, closure, and evidence register in `outputs` | Complete for this design pass |
+| Begin implementation only after prerequisites | PEIR formal acceptance remains open; existing local artifacts are not activated | Blocked |
+| Local implementation foundation | Authenticated Edge service, dedicated image, preflight, tests and synthetic smoke passed | Complete locally; deployment/activation blocked |
+| Independent engineering review | Stage 09 separate implementation review completed; PEIR/owner independent sign-off remains absent | Local review complete; external gate open |
+| Operational readiness | Runbook, deployment-readiness and final acceptance reports prepared | Owner acceptance blocked |
+
+## Completed work packages
+
+- Phase 1 discovery review and prior-decision recovery.
+- PEIR dependency and acceptance verification.
+- Independent architecture audit.
+- Genuine versus bot-attested evidence distinction.
+- Data-readiness and missingness assessment.
+- KINGS pilot selection and conditional recommendation; owner-excluded scope recorded.
+- Security, isolation, governance, and recommendation controls.
+- Phase 2 implementation blueprint with explicit stop conditions.
+- Owner decision package.
+- Phase 2A operating-mode implementation: read-only export ingestion,
+  single-flight scheduling, 30-day retention, fail-closed preflight, and
+  safety flags.
+- Full Edge regression evidence: 256 tests passed, one warning.
+- PEIR formal-acceptance gap register.
+- KINGS engineering design, requirements/acceptance criteria, data/API
+  contracts, threat model, implementation plan, design verification, and
+  implementation-readiness verdict.
+- KINGS implementation foundation, ingestion, data quality, lifecycle,
+  analysis, recommendation, reproducibility, test, analytical, security,
+  resilience, resource, independent-review, operations and acceptance reports.
+
+## Evidence paths
+
+- `EDGE_REFINER_PHASE1B_INDEPENDENT_AUDIT.md`
+- `EDGE_REFINER_DATA_READINESS_REPORT.md`
+- `EDGE_REFINER_PILOT_SELECTION_REPORT.md`
+- `EDGE_REFINER_SECURITY_AND_GOVERNANCE.md`
+- `EDGE_REFINER_IMPLEMENTATION_BLUEPRINT.md`
+- `EDGE_REFINER_PHASE1B_OWNER_DECISION.md`
+- `EDGE_REFINER_PHASE2_GATE_REMEDIATION.md`
+- `EDGE_REFINER_PHASE2_IMPLEMENTATION_REPORT.md`
+- `EDGE_REFINER_PHASE2_TEST_EVIDENCE.md`
+- `EDGE_REFINER_PHASE2_SECURITY_AND_RESOURCE_REPORT.md`
+- `EDGE_REFINER_PHASE2_OPERATING_GUIDE.md`
+- `KINGS_EDGE_REFINER_PEIR_ACCEPTANCE_GAP_REGISTER.md`
+- `KINGS_EDGE_REFINER_ENGINEERING_DESIGN.md`
+- `KINGS_EDGE_REFINER_REQUIREMENTS_AND_ACCEPTANCE_CRITERIA.md`
+- `KINGS_EDGE_REFINER_DATA_AND_API_CONTRACTS.md`
+- `KINGS_EDGE_REFINER_THREAT_MODEL.md`
+- `KINGS_EDGE_REFINER_IMPLEMENTATION_PLAN.md`
+- `KINGS_EDGE_REFINER_DESIGN_VERIFICATION.md`
+- `KINGS_EDGE_REFINER_IMPLEMENTATION_READINESS.md`
+- `C:\Users\user\Documents\PEIR LOCAL\PEIR-github-integration-20261229\PEIR_FULL_SYSTEM_AUDIT_20261231.md`
+- `C:\Users\user\Documents\PEIR LOCAL\PEIR-github-integration-20261229\PEIR_FINAL_SECURITY_AND_RECOVERY_REPORT.md`
+- `C:\Users\user\Documents\PEIR LOCAL\PEIR-github-integration-20261229\PEIR_FINAL_EDGE_ENGINE_HISTORY_REPORT.md`
+- `C:\Users\user\Documents\KINGS BOT\KINGS-edge-engine-implementation\EDGE_REFINER_RUNBOOK.md`
+- `C:\Users\user\Documents\KINGS BOT\KINGS-edge-engine-implementation\KINGS_EDGE_REFINER_IMPLEMENTATION_REPORT.md`
+- `C:\Users\user\Documents\KINGS BOT\KINGS-edge-engine-implementation\KINGS_EDGE_REFINER_TEST_EVIDENCE.md`
+- `C:\Users\user\Documents\KINGS BOT\KINGS-edge-engine-implementation\KINGS_EDGE_REFINER_FINAL_ACCEPTANCE_REPORT.md`
+
+## Repository and runtime evidence
+
+| Scope | Evidence |
+|---|---|
+| KINGS Edge worktree | Branch `codex/independent-edge-refinement`, Phase 2A operating-mode changes uncommitted, base/remote head `edcf1c7`; isolated Edge repository only |
+| KINGS Edge runtime | Prior read-only check recorded `kings:local` healthy, both orderbooks `SYNCED`, and public/market feeds `CONNECTED`; no runtime action was taken in this closure |
+| PEIR checkout | Branch `codex/peir-multi-provider-core-20261229`, HEAD `2835a1a`, dirty working tree; verified netting fix deployed locally, unrelated dirty files excluded from release |
+| PEIR local ledger | Prior runtime report recorded 64 Edge snapshots, 42 execution orders, 1 trade, and 71 lifecycle snapshots; checked-in database reproduction returned zero rows |
+| KINGS Edge evidence | Prior observation-only KINGS→PEIR report recorded zero confirmed outcomes and zero paper outcomes; no current outcome claim is made |
+| KINGS Edge implementation | PEIR-export worker, retention, preflight, config, docs, and tests implemented locally; disposable isolated verification container stopped and removed |
+| Dedicated Edge build | `Dockerfile.edge` built `kings-edge:stage9-locked` with manifest digest `sha256:0c51d0e41e013e01d00ea3e4e411f9231358e18ec4b7d20af9165dcc18558ffb`; no container was started |
+| Isolated Edge verification | Owner-approved export; read-only root, `network=none`, PEIR bind `RW=false`, authenticated `/ready`/`/health` 200, ten repeated passes, restart, backup/restore; disposable container removed |
+| Prior connection evidence | KINGS and PEIR endpoints returned HTTP 200; PEIR `ready=true`; authenticated Edge publish path connected in prior runtime evidence |
+| Resource sample | Prior local sample retained: `peir`: 6.44% CPU, 29.77 MiB / 128 MiB, 5 PIDs; `kings`: 6.32% CPU, 84.98 MiB / 384 MiB, 7 PIDs |
+| Current host scope | Local Docker is the only approved target; PEIR was replaced with the approved image; no Edge container was started |
+
+## Open blockers and owner decisions
+
+1. Resolve the confirmed PEIR/provider quantity and identity mismatch, then
+   independently reconcile closed provider outcomes, fees, funding, and P&L
+   before any Phase 2B baseline claim.
+2. Obtain formal PEIR acceptance against the running verified release and
+   preserve the independent sign-off record.
+3. Retain the approved export hash, isolated target evidence, runtime image
+   digest, and backup manifest with the final release record.
+
+## Next exact action
+
+Stage 10 bounded isolated verification is complete under the explicit owner
+authorization. Stage 09 independently audited the actual implementation,
+corrected five findings, and recorded the result in
+`KINGS_EDGE_REFINER_INDEPENDENT_IMPLEMENTATION_AUDIT.md`. The consolidated
+Stage 01–09 limit matrix is
+`KINGS_EDGE_REFINER_STAGES_01_09_LIMIT_AUDIT.md`.
+The source/artifact recurrence defect and bounded local PEIR runtime gate are
+resolved and independently verified. The next evidence action is exact
+provider-outcome reconciliation and formal acceptance review. Edge activation,
+baseline measurement, and recommendation promotion remain unauthorized by this
+package.
+
+## Explicitly prohibited while activation is blocked
+
+- Do not modify PEIR or any trading bot.
+- Do not activate the Edge container until preflight passes against a genuine
+  PEIR JSON/JSONL export.
+- Do not deploy or restart the Edge service until preflight passes against a
+  genuine PEIR export.
+- Do not change credentials, providers, strategies, risk, or execution.
+- Do not place, modify, or close orders.
+- Do not enable automatic recommendation promotion or strategy modification.
+- Do not assess, connect, or begin work on any paused/disconnected bot.
+
