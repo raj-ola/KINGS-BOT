@@ -90,6 +90,30 @@ Only after those approvals may a genuine read-only PEIR export be used for an
 approved pipeline verification. Do not activate the pilot or measure a
 performance baseline under the current package.
 
+## Subsequent provider-history remediation — 2027-01-02
+
+The recurring attribution failure has been addressed in PEIR's provider-history
+layer, without modifying KINGS strategy code or activating Edge:
+
+- immutable, hashed provider raw-event storage;
+- durable stable-ID fill storage and fill-to-signal attribution;
+- fail-closed handling for missing IDs, ambiguous aggregate closes, truncated
+  history pages, and quantity/P&L conservation mismatches;
+- deduplicated reconciliation exceptions and runtime propagation of `DEGRADED`
+  history status; and
+- provider-history contract tests plus BloFin regression coverage.
+
+PEIR verification passed **347 tests with 1 intentional skip**. KINGS Edge
+verification passed **262 tests with 1 warning** using an explicit workspace
+test directory after the host temp-directory ACL caused setup errors on the
+first attempt. The KINGS Edge container remains healthy, read-only-root,
+network-isolated and at zero restarts.
+
+This is an implemented and tested prevention layer, not historical evidence
+repair. The existing 21-fragment PEIR export still has its previously recorded
+ambiguous/missing outcome rows; exact provider reconciliation, formal PEIR
+acceptance, approved export, baseline freeze and backup gates remain open.
+
 ## Deliverables
 
 - `KINGS_EDGE_REFINER_PEIR_ACCEPTANCE_GAP_REGISTER.md`
