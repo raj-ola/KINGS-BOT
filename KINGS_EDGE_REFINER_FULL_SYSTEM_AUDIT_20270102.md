@@ -94,15 +94,15 @@ read-only sweep supersedes its stale pre-replacement counts as follows:
 
 | Check | Final evidence | Result |
 |---|---|---|
-| Pushed source | PEIR `213a549` on the remote branch; KINGS `80ee747` on the remote branch | PASS |
-| Running PEIR artifact | `peir:dev` image `sha256:46545d4b354df1834042589625fca2dfb9d590f04557f10f06fb3735def349e4`; source-tree hash `dae72f46c368c3ec33d5a68d6125b04440af5f89a64e810b983ddc4422a07406` matches checkout | PASS |
+| Pushed source | PEIR `c465def` on the remote branch; KINGS `8dba375` on the remote branch | PASS |
+| Running PEIR artifact | `peir:dev` image `sha256:c053fc1f8eed76f68b92bf147e6c010e0cd9d130ca49cf08ebfb79bcd77bf206`; source-tree hash `ccebbe763dbac4c905451c352b7784d5e940e56220fa1048cbb97a4245e485f2` matches checkout | PASS |
 | PEIR endpoints/health | `/live`, `/ready`, `/health` HTTP 200; Docker health `healthy` | PASS |
 | Provider synchronization | `HEALTHY`; 53 orders; 0 unmatched orders; 0 PEIR-unmatched actions; 0 external-unowned activity | PASS |
 | KINGS runtime | `kings:local` healthy; not restarted during this work | PASS |
 | Edge runtime | No Edge container started or activated | INTENTIONAL GATE |
 | PEIR ledger | 45 KINGS execution rows; 21 closed; 14 with provider P&L; 7 null; one provider residual remains `OPEN` with lookup `VERIFIED` | PARTIAL |
 | Exact outcome reconciliation | Duplicate provider identities, missing fragment-level P&L, and 25 intentionally unattributed fills remain | BLOCKED |
-| Regression | KINGS `262 passed, 1 warning`; PEIR `342 passed, 1 skipped` | PASS |
+| Regression | KINGS `262 passed, 1 warning`; PEIR `343 passed, 1 skipped` | PASS |
 | Backup | Primary and secondary local backup sets created with volume/image archives and SHA-256 manifest | PASS — local only |
 
 The final PEIR source changes add exact client-order matching, quantity-bounded

@@ -6,7 +6,7 @@
 **Current work package:** Full KINGS/PEIR audit, verified PEIR runtime replacement, provider reconciliation, backup, and release control  
 **Implementation status:** PEIR local runtime ready; KINGS Edge isolated artifact verified but not activated; independent provider outcome reconciliation remains open  
 **Last status verification:** 2027-01-02T11:25:00+01:00
-**Last verified commits/images:** KINGS Edge branch `codex/independent-edge-refinement` at `ef93f6f`; PEIR source HEAD `213a549`; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:46545d4b354df1834042589625fca2dfb9d590f04557f10f06fb3735def349e4`
+**Last verified commits/images:** KINGS Edge branch `codex/independent-edge-refinement` at `8dba375`; PEIR source HEAD `c465def`; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:c053fc1f8eed76f68b92bf147e6c010e0cd9d130ca49cf08ebfb79bcd77bf206`
 
 ## Current decision
 
@@ -329,11 +329,11 @@ package.
 ## Final bounded runtime and audit addendum — 2027-01-02T11:25+01:00
 
 The owner-approved local PEIR replacement and read-only audit sweep are now
-verified against the final pushed source. PEIR commit `213a549` is present on
+verified against the final pushed source. PEIR commit `c465def` is present on
 the remote branch, and the running `peir:dev` container uses image
-`sha256:46545d4b354df1834042589625fca2dfb9d590f04557f10f06fb3735def349e4`.
+`sha256:c053fc1f8eed76f68b92bf147e6c010e0cd9d130ca49cf08ebfb79bcd77bf206`.
 The deterministic source-tree hash for `peir`, `marketing`, `pyproject.toml`,
-and `README.md` is `dae72f46c368c3ec33d5a68d6125b04440af5f89a64e810b983ddc4422a07406`
+and `README.md` is `ccebbe763dbac4c905451c352b7784d5e940e56220fa1048cbb97a4245e485f2`
 both in the checkout and inside the running container.
 
 Final service checks returned `/live` 200, `/ready` 200, and `/health` 200;
@@ -345,8 +345,9 @@ history contains 7 rows, and provider activity attribution contains 18 rows.
 
 The recurrence controls now cover exact PEIR client-order matching, bounded
 quantity allocation, durable provider-order accounting, funding-fee storage,
-and backfill from durable provider history after pagination. The complete PEIR
-suite passed `342 passed, 1 skipped` after the final source changes. KINGS Edge
+backfill from durable provider history after pagination, and activation evidence
+derived from the first PEIR-ingested signal. The complete PEIR suite passed
+`343 passed, 1 skipped` after the final source changes. KINGS Edge
 passed `262 passed, 1 warning`; the genuine 71-row export preflight remains
 `PASS`. No Edge container was activated.
 
