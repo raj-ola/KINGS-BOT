@@ -6,7 +6,7 @@
 **Current work package:** Full KINGS/PEIR audit, verified PEIR runtime replacement, provider reconciliation, backup, and release control  
 **Implementation status:** PEIR local runtime ready; KINGS Edge isolated artifact verified but not activated; independent provider outcome reconciliation remains open  
 **Last status verification:** 2027-01-02T11:25:00+01:00
-**Last verified commits/images:** KINGS Edge implementation/evidence release `7cedf15` (later KINGS branch commits are documentation-only); PEIR source HEAD `c465def`; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:c053fc1f8eed76f68b92bf147e6c010e0cd9d130ca49cf08ebfb79bcd77bf206`
+**Last verified commits/images:** KINGS Edge implementation/evidence release `7cedf15` (later KINGS branch commits are documentation-only); PEIR source HEAD `57dd061`; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:e67ced823f2afe206a8628e2acafe8f035f01fff39ea211ba96dd90d4525e3b4`
 
 ## Current decision
 
@@ -329,11 +329,11 @@ package.
 ## Final bounded runtime and audit addendum — 2027-01-02T11:25+01:00
 
 The owner-approved local PEIR replacement and read-only audit sweep are now
-verified against the final pushed source. PEIR commit `c465def` is present on
+verified against the final pushed source. PEIR commit `57dd061` is present on
 the remote branch, and the running `peir:dev` container uses image
-`sha256:c053fc1f8eed76f68b92bf147e6c010e0cd9d130ca49cf08ebfb79bcd77bf206`.
+`sha256:e67ced823f2afe206a8628e2acafe8f035f01fff39ea211ba96dd90d4525e3b4`.
 The deterministic source-tree hash for `peir`, `marketing`, `pyproject.toml`,
-and `README.md` is `ccebbe763dbac4c905451c352b7784d5e940e56220fa1048cbb97a4245e485f2`
+and `README.md` is `5e0bb7b0f3348e08c1158e3f79da14cd925c3c279d791fcbd826bb100b55c965`
 both in the checkout and inside the running container.
 
 Final service checks returned `/live` 200, `/ready` 200, and `/health` 200;

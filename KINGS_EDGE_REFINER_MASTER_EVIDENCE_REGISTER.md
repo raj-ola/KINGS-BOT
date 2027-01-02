@@ -117,8 +117,8 @@ outcome reconciliation, Edge activation, sustained target capacity, and Phase
 
 | ID | Claim/evidence item | Source | Method / timestamp | Status |
 |---|---|---|---|---|
-| EV-080 | Final PEIR source and remote parity | PEIR checkout and `origin/codex/peir-multi-provider-core-20261229` | `git rev-parse` and `git ls-remote`; both resolve to `c465def9137a015ad7845d0dc9cc0d4cecbc4135` | VERIFIED |
-| EV-081 | Final PEIR image/source parity | Running `peir` container and PEIR checkout | Image ID `sha256:c053fc1f8eed76f68b92bf147e6c010e0cd9d130ca49cf08ebfb79bcd77bf206`; deterministic source-tree hash `ccebbe763dbac4c905451c352b7784d5e940e56220fa1048cbb97a4245e485f2` matched host/container | PASS |
+| EV-080 | Final PEIR source and remote parity | PEIR checkout and `origin/codex/peir-multi-provider-core-20261229` | `git rev-parse` and `git ls-remote`; both resolve to `57dd061d88af7c6188100a04035a9256a253050f` | VERIFIED |
+| EV-081 | Final PEIR image/source parity | Running `peir` container and PEIR checkout | Image ID `sha256:e67ced823f2afe206a8628e2acafe8f035f01fff39ea211ba96dd90d4525e3b4`; deterministic source-tree hash `5e0bb7b0f3348e08c1158e3f79da14cd925c3c279d791fcbd826bb100b55c965` matched host/container | PASS |
 | EV-082 | Final PEIR readiness | `peir:dev` local container | `/live`, `/ready`, `/health` HTTP 200; Docker health `healthy`; provider sync `HEALTHY` | PASS — local runtime |
 | EV-083 | Provider attribution recurrence controls | PEIR BloFin adapter, runtime, ledger, dashboard, and regression tests | Exact client-order matching, quantity bounds, durable accounting, paginated-history backfill, and activation evidence; PEIR full suite `343 passed, 1 skipped` | VERIFIED |
 | EV-084 | Current KINGS outcome state | PEIR volume read-only query | 45 KINGS execution rows; 21 closed; 14 provider P&L; 7 null; provider sync 0 unmatched orders/actions and 0 external-unowned activity | VERIFIED — exact one-to-one reconciliation still blocked |

@@ -19,8 +19,8 @@
 
 | Artifact | SHA-256 |
 |---|---|
-| `docker-images/peir-data-volume-final3.tar.gz` | `F5B5B63736D2385A145BD3C69A8136C1D221E0BB63FB7A340173DA0FFCC1DA8A` |
-| `docker-images/verified-images-final3.tar` | `696403205C94FBC719EA7A46C6FDC4E0C01998E465DA354A55401DF2A40920DB` |
+| `docker-images/peir-data-volume-final4.tar.gz` | `D8318A72BCA9FF4671AA86E42255F905B9216569E16B86D8C4DDE261C666BB53` |
+| `docker-images/verified-images-final4.tar` | `6D401B23BD47009FC62E802B14FBE8376160CF83E8682BBF4487D455093B5D39` |
 | `BACKUP_SHA256_MANIFEST.csv` | `577A0A5560C9AEB2691A04A9BFF420CDE8767629923071A7D653083E3DF5765B` |
 
 ## Protection limits
@@ -33,7 +33,7 @@ Portable backup archives intentionally exclude credentials and secret files;
 those require a separately managed secret-store backup procedure.
 
 The final images archive includes `peir:dev` from the pushed PEIR release,
-`peir:release-final7-20270102`, `kings:local`, and the tested but inactive
+`peir:release-final8-20270102`, `kings:local`, and the tested but inactive
 `kings-edge:full-audit-20270102` artifact. The PEIR volume archive was created
 from the live named volume after the final readiness check. A read-only archive
 listing and restore check passed: the archive restored into a temporary volume

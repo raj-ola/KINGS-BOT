@@ -94,8 +94,8 @@ read-only sweep supersedes its stale pre-replacement counts as follows:
 
 | Check | Final evidence | Result |
 |---|---|---|
-| Pushed source | PEIR `c465def` on the remote branch; KINGS implementation/evidence release `7cedf15` on the remote branch, with later documentation-only commits | PASS |
-| Running PEIR artifact | `peir:dev` image `sha256:c053fc1f8eed76f68b92bf147e6c010e0cd9d130ca49cf08ebfb79bcd77bf206`; source-tree hash `ccebbe763dbac4c905451c352b7784d5e940e56220fa1048cbb97a4245e485f2` matches checkout | PASS |
+| Pushed source | PEIR `57dd061` on the remote branch; KINGS implementation/evidence release `7cedf15` on the remote branch, with later documentation-only commits | PASS |
+| Running PEIR artifact | `peir:dev` image `sha256:e67ced823f2afe206a8628e2acafe8f035f01fff39ea211ba96dd90d4525e3b4`; source-tree hash `5e0bb7b0f3348e08c1158e3f79da14cd925c3c279d791fcbd826bb100b55c965` matches checkout | PASS |
 | PEIR endpoints/health | `/live`, `/ready`, `/health` HTTP 200; Docker health `healthy` | PASS |
 | Provider synchronization | `HEALTHY`; 53 orders; 0 unmatched orders; 0 PEIR-unmatched actions; 0 external-unowned activity | PASS |
 | KINGS runtime | `kings:local` healthy; not restarted during this work | PASS |
