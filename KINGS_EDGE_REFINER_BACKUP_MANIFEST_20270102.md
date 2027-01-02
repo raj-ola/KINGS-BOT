@@ -13,7 +13,7 @@
 - PEIR named volume `peir-data` as a compressed archive;
 - committed, verified, and rollback Docker images;
 - Edge evidence output package;
-- SHA-256 manifest covering 381 portable backup files.
+- SHA-256 manifest covering 379 source, runtime, image, and evidence files.
 
 ## Key hashes
 
@@ -21,7 +21,7 @@
 |---|---|
 | `docker-images/peir-data-volume-final2.tar.gz` | `26173051CC1EF0DB1E8CF91AF1FB7CF06394FD0B9D4693D7F5E27ED2AA617D09` |
 | `docker-images/verified-images-final2.tar` | `F908828C5B1BF25A69C6FBC0A193BF455E4FC744C775CAFE93A95A1EDD5268D1` |
-| `BACKUP_SHA256_MANIFEST.csv` | `CD46C9ACA3E5876B69CE1CFD4EF4F2C21FB9E8D616634DA7561701E652603382` |
+| `BACKUP_SHA256_MANIFEST.csv` | `946E3B27BDAEC8003C3475F54F1082829DA41AA15A9AB752DCE3537C7D9DAFC8` |
 
 ## Protection limits
 
@@ -38,3 +38,7 @@ The final images archive includes `peir:dev` from the pushed PEIR release,
 from the live named volume after the final readiness check. A read-only archive
 listing and restore check are still required before treating disaster recovery
 as closed; no off-device target was configured by this task.
+
+The CSV intentionally excludes this narrative manifest document and the CSV
+itself to avoid a self-referential hash cycle; the excluded narrative remains
+present in both backup copies.
