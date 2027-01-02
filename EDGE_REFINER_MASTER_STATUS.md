@@ -385,3 +385,37 @@ The system is locally healthy at the PEIR service-safety layer and the KINGS
 Edge artifact is tested and reproducible. Full Edge operational readiness is
 still `NOT READY` until the gates above are closed.
 
+## Edge hygiene and duplication audit addendum — 2027-01-02T13:47+01:00
+
+The KINGS Edge repository and local Edge artifact were independently swept for
+dirty worktree state, generated residue, duplicate source files, overlapping
+workers, orphaned runtime resources, and unnecessary Edge image tags.
+
+- The branch `codex/independent-edge-refinement` matches
+  `origin/codex/independent-edge-refinement`; `git status --short` is empty and
+  `git clean -ndX` reports no ignored residue.
+- The generated `work/` tree and Python cache directories were removed. No
+  tracked source, strategy, PEIR, credential, or evidence file was removed.
+- Five unmounted Edge restore/verification volumes and four obsolete Edge image
+  tags were removed. The only retained Edge image is
+  `kings-edge:full-audit-20270102` with digest
+  `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`.
+- No Edge container, Edge process, or Edge-only Docker volume is running or
+  present. The active host containers remain only `kings` and `peir`; each has
+  one expected application process under Docker init.
+- The Edge-focused suite passed `37 passed, 1 warning`; the full KINGS suite
+  passed `262 passed, 1 warning`. `pip check`, bytecode compilation, and
+  `git diff --check` passed. The warning is the existing Starlette/httpx
+  deprecation warning.
+- The Edge source hash scan found `duplicate_groups=0`. The service has one
+  scheduler task and one worker; the worker's non-blocking run lock prevents
+  overlapping collection. The Edge image dependency list remains limited to
+  pinned FastAPI and Uvicorn packages, with the image build using the pinned
+  Python base and hash-locked requirements.
+
+The host Docker daemon still reports shared, reclaimable BuildKit cache
+(approximately `1.97GB` across `489` cache records) and non-Edge historical
+images. This is outside the isolated Edge runtime scope and was not globally
+pruned because it may belong to PEIR or KINGS. It is a separate host-level
+maintenance item, not an Edge repository or Edge runtime zombie.
+
