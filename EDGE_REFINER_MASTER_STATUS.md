@@ -431,10 +431,11 @@ files. The running `peir:dev` image was rebuilt from a clean archive of
 `sha256:9887556f4dedb1b58ac0a1dfe6f518cf881d53cacb594794d1e2d1d6c0a3229d`;
 the clean-archive source hashes match inside the container, `/live`, `/ready`,
 and `/health` return 200, and the clean-commit PEIR suite passes `343 passed,
-1 skipped`. This is current local release evidence; the formal PEIR
-acceptance decision remains open because the existing owner record is
-conditional and no new dated acceptance decision naming this release and
-scope has been issued.
+1 skipped`. The owner-approved scoped decision is recorded in
+`PEIR_CURRENT_LOCAL_ACCEPTANCE_ADDENDUM_20270102.md`: local PEIR service safety
+and KINGS Edge advisory use are accepted for this release. Live execution,
+exact historical P&L, frozen baseline, and disaster-recovery acceptance remain
+explicitly excluded.
 
 The Edge activation artifact was corrected. The previous
 `kings-edge:full-audit-20270102` tag referenced the KINGS application image and
