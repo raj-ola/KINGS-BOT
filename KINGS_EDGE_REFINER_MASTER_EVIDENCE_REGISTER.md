@@ -156,4 +156,5 @@ external sign-off, and lack of an encrypted off-device target remain genuine
 gates. No evidence was manufactured and no PEIR or trading record was edited.
 
 | EV-098 | Fresh recovery snapshot captured after final source-image correction | `C:\Users\user\Documents\Codex\_backups\KINGS_EDGE_PEIR_CURRENT_20270102_1435` | KINGS Git bundle/archive, PEIR `0297` bundle/archive, and verified PEIR/Edge image archives were created; hashes and credential-exclusion notes are in `BACKUP_MANIFEST.md` | PASS — local only; encrypted off-device transfer remains open |
+| EV-099 | Current readiness failure root cause narrowed | PEIR read-only `provider_order_history` and `execution_orders` query | Provider position `1000001313178` has `PEIR_ENTRY` owner signal `kings:27:g1:r1`, but no matching PEIR execution row; `/ready` correctly remains `503` | OPEN — normal ledger ingestion evidence required |
 

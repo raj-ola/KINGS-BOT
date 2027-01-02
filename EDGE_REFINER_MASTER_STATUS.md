@@ -470,7 +470,9 @@ returns `200`, while `/ready` and `/health` return `503` with
 `execution.provider_position_safety_failure`. The current database has one
 open `AMBIGUOUS_AGGREGATE_CLOSE` exception for provider position
 `1000001307505`, plus one current provider position with no matching PEIR row.
-No historical row was rewritten to make the service appear ready.
+The current position is tied to a provider order marked `PEIR_ENTRY` with
+owner signal `kings:27:g1:r1`, but the corresponding PEIR execution row is
+absent. No historical row was rewritten to make the service appear ready.
 
 A canonical read-only provider position export is recorded in
 `KINGS_PROVIDER_POSITION_OUTCOMES_20270102.jsonl` with SHA-256

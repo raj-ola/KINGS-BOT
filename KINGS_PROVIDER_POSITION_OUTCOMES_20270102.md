@@ -40,13 +40,16 @@ disabled.
 1. `AMBIGUOUS_AGGREGATE_CLOSE`: provider order `1000149802304`, provider
    position `1000001307505`, quantity `323.6`, candidate PEIR signals
    `kings:11:g2:r1` and `kings:11:g4:r1`.
-2. A current provider position `1000001313178` has no matching PEIR row in the
-   latest PEIR safety check. PEIR correctly reports
+2. A current provider position `1000001313178` has no matching PEIR execution
+   row in the latest safety check. The provider order is attributed as
+   `PEIR_ENTRY` with owner signal `kings:27:g1:r1`, but the corresponding PEIR
+   execution record is absent. PEIR correctly reports
    `execution.provider_position_safety_failure` and `/ready` returns `503`.
 
-These exceptions are evidence-protection controls. Closing them requires a
-stable provider fill/order export or a new PEIR record that proves ownership;
-writing a synthetic mapping would corrupt the audit trail.
+These exceptions are evidence-protection controls. Closing them requires the
+normal PEIR ledger-ingestion path to produce the missing execution record and
+a stable provider fill/order export for the aggregate close; writing a
+synthetic mapping would corrupt the audit trail.
 
 ## Required future export contract
 
