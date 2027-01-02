@@ -38,3 +38,29 @@ accepted runtime image.
 This closes the bounded local PEIR service-safety acceptance gate for KINGS
 Edge advisory work. The overall KINGS Edge status remains `NOT READY` until the
 remaining evidence and backup gates are independently closed.
+
+## Current release re-verification — 2027-01-02T14:31+01:00
+
+The previous acceptance image was replaced with a clean image built from the
+latest pushed PEIR commit `0297ecf86e40993767b96992525ff59bb5bf6ac8`.
+
+- Clean PEIR suite: `347 passed, 1 skipped`.
+- Clean image build manifest: `sha256:06e3571cd797bdf8498081445f01f5cb21c5531aa06920fb2c6a744c961bcc7d`.
+- Running local image ID: `sha256:6a7b27b6f18bce70a27f01a587040fdd207af17d54b229730b3e7b1ddf4c8b56`.
+- The existing `peir-data` volume was preserved; no PEIR historical row was
+  written or rewritten by the replacement.
+- `/live` returned `200`.
+- `/ready` and `/health` returned `503` because the new provider guardrail
+  detected `execution.provider_position_safety_failure`.
+
+The safety failure is evidence, not a release defect: the provider currently
+has one unmatched live position and one open ambiguous aggregate close. The
+new release correctly fails closed rather than declaring PEIR operationally
+ready. The owner-approved decision therefore remains scoped to clean artifact
+acceptance and isolated KINGS Edge advisory use; it does not waive the runtime
+readiness failure, exact reconciliation, baseline, or disaster-recovery gates.
+
+This record is the owner's acceptance of the bounded local advisory scope. It
+is not a third-party attestation. Any claim of independent external sign-off
+still requires a separately named reviewer and signed record outside this
+session.

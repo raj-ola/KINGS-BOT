@@ -457,3 +457,54 @@ Phase 2B baseline freezing remains blocked. The two local backup copies remain
 on the same C: host; no encrypted off-device or offline target is available in
 this session.
 
+## Current gate closure sweep — 2027-01-02T14:31+01:00
+
+The latest pushed PEIR source (`0297ecf86e40993767b96992525ff59bb5bf6ac8`)
+was rebuilt from a clean archive and verified with `347 passed, 1 skipped`.
+The existing PEIR data volume was preserved. The running `peir:dev` image is
+the clean artifact (`sha256:6a7b27b6f18bce70a27f01a587040fdd207af17d54b229730b3e7b1ddf4c8b56`,
+build manifest `sha256:06e3571cd797bdf8498081445f01f5cb21c5531aa06920fb2c6a744c961bcc7d`).
+
+The new PEIR provider guardrail is active and correctly fail-closed: `/live`
+returns `200`, while `/ready` and `/health` return `503` with
+`execution.provider_position_safety_failure`. The current database has one
+open `AMBIGUOUS_AGGREGATE_CLOSE` exception for provider position
+`1000001307505`, plus one current provider position with no matching PEIR row.
+No historical row was rewritten to make the service appear ready.
+
+A canonical read-only provider position export is recorded in
+`KINGS_PROVIDER_POSITION_OUTCOMES_20270102.jsonl` with SHA-256
+`D08B8B05C640AC5048B131CD5009FF1F9EF77C370A80445942B1AFF926E9030B` and 15
+stable provider history rows. It resolves the provider evidence at position
+scope, but not at PEIR fragment scope: 23 closed PEIR fragments collapse into
+15 provider positions, 7 provider identities are shared, 8 PEIR P&L fields are
+null, and the provider fill ledger contains zero rows. Exact fragment P&L is
+therefore still not verified and no inferred allocation was created.
+
+The exact evidence set is frozen as an audit hold in
+`KINGS_EDGE_PHASE2B_BASELINE_LOCK_20270102.md` (`FROZEN_INSUFFICIENT_SAMPLE —
+AUDIT HOLD ONLY`). The sample is 15 position outcomes against a configured
+minimum of 30, so the Edge engine remains `baseline_version=UNPINNED`,
+`insufficient_evidence=true`, and `automatic_recommendations=false`.
+
+The running KINGS Edge service remains bounded and advisory-only: authenticated
+`/ready` and `/health` are `200`, five-minute single-flight collection and
+30-day retention are active, the PEIR mount is read-only, the evidence volume
+is separate, and no order, PEIR write, strategy change, or automatic
+recommendation path exists.
+
+### Gate disposition
+
+| Gate | Current disposition |
+|---|---|
+| Historical PEIR ambiguity | Position-level evidence repaired and preserved; exact fragment allocation remains open by evidence, not code defect |
+| Formal PEIR acceptance/sign-off | Owner acceptance of clean artifact and bounded advisory scope recorded; third-party independent sign-off and runtime readiness are not verified |
+| Approved provider export | Stable-ID 15-row position export created and hashed; exact 23-fragment reconciliation remains open |
+| Edge activation | Bounded local activation and monitoring pass verified; sustained production readiness is not claimed |
+| Phase 2B baseline | Audit hold frozen; operational baseline remains blocked by sample and reconciliation requirements |
+| Encrypted off-device backup | Open; only local C: storage is available and no approved external target/passphrase exists |
+
+This sweep closes every gate that can be closed through local, read-only,
+reproducible work. It does not bypass provider evidence, independent review,
+sample sufficiency, or disaster-recovery boundaries.
+

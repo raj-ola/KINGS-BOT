@@ -132,3 +132,26 @@ PEIR service readiness and recurrence prevention are verified, but formal PEIR
 acceptance, exact fragment-level provider reconciliation, Edge activation, a
 frozen Phase 2B baseline, and off-device backup/restore evidence remain open.
 
+## Current release verification — 2027-01-02T14:31+01:00
+
+| ID | Claim/evidence item | Source | Method / result | Status |
+|---|---|---|---|---|
+| EV-089 | Latest PEIR clean source tested | PEIR commit `0297ecf86e40993767b96992525ff59bb5bf6ac8` | Clean archive test run: `347 passed, 1 skipped` | VERIFIED |
+| EV-090 | Latest PEIR image rebuilt from clean pushed source | `peir:dev` local container | Clean build manifest `sha256:06e3571cd797bdf8498081445f01f5cb21c5531aa06920fb2c6a744c961bcc7d`; running image ID `sha256:6a7b27b6f18bce70a27f01a587040fdd207af17d54b229730b3e7b1ddf4c8b56`; data volume preserved | VERIFIED |
+| EV-091 | PEIR safety guardrail after current sync | PEIR `/live`, `/ready`, `/health`; read-only ledger query | `/live=200`; `/ready=503`; `/health=503`; `execution.provider_position_safety_failure`; one `AMBIGUOUS_AGGREGATE_CLOSE`; one unmatched current provider position | VERIFIED — correctly fail-closed |
+| EV-092 | Canonical provider position export created | `KINGS_PROVIDER_POSITION_OUTCOMES_20270102.jsonl` and manifest | 15 stable position-history rows; JSONL PASS; SHA-256 `D08B8B05C640AC5048B131CD5009FF1F9EF77C370A80445942B1AFF926E9030B` | VERIFIED — position-level only |
+| EV-093 | Current fragment ambiguity quantified | PEIR read-only query | 23 closed fragments; 15 row P&L; 8 null; 15 provider positions; 7 shared provider identities; provider fill ledger `0` rows | VERIFIED — exact fragment P&L still blocked |
+| EV-094 | Phase 2B evidence lock recorded | `KINGS_EDGE_PHASE2B_BASELINE_LOCK_20270102.md` | Exact period, dataset hash, cost limitations, and minimum-sample failure recorded as `FROZEN_INSUFFICIENT_SAMPLE — AUDIT HOLD ONLY` | VERIFIED — not an operational baseline |
+| EV-095 | Current PEIR acceptance scope updated | `PEIR_CURRENT_LOCAL_ACCEPTANCE_ADDENDUM_20270102.md` | Owner acceptance covers clean artifact and bounded advisory use; current runtime readiness failure and non-third-party sign-off are explicitly not waived | VERIFIED — scoped only |
+| EV-096 | Edge runtime safety rechecked | Running `kings-edge` service | Authenticated `/ready=200`, `/health=200`; interval `300s`; retention `30d`; single-flight; read-only PEIR mount; separate evidence volume; no orders/PEIR writes/strategy changes | PASS — bounded local activation |
+| EV-097 | Encrypted off-device backup availability checked | Host filesystem inventory | Only local `C:` filesystem is available; no removable/off-device destination or approved protected passphrase was supplied | OPEN — external target required |
+
+### Current evidence verdict
+
+The new PEIR release, recurrence controls, canonical provider export, bounded
+Edge runtime, and audit-only baseline lock are complete. Full operational
+readiness is still not established. The fail-closed PEIR safety failure,
+fragment-level ambiguity, insufficient sample, lack of independently named
+external sign-off, and lack of an encrypted off-device target remain genuine
+gates. No evidence was manufactured and no PEIR or trading record was edited.
+
