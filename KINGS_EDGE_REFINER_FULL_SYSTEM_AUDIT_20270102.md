@@ -1,6 +1,6 @@
 # KINGS Edge Refiner — Full System Audit
 
-**Observed:** 2027-01-02T10:43:02+01:00  
+**Observed:** 2027-01-02T11:25:00+01:00
 **Scope:** KINGS Edge Refiner, KINGS local runtime, PEIR local runtime, PEIR
 data volume, release artifacts, and recovery backups  
 **Bot scope:** KINGS only; other bots remain paused and disconnected
@@ -85,3 +85,33 @@ PEIR local runtime readiness: **PASS — local, paper/Demo, safety-gated**.
 KINGS Edge implementation readiness: **PASS — tested artifact, not activated**.  
 Full Edge operational readiness: **NOT READY — historical reconciliation,
 formal acceptance, activation, and baseline gates remain open**.
+
+## Final audit addendum — 2027-01-02T11:25+01:00
+
+The earlier matrix is retained as the historical audit record. The final
+read-only sweep supersedes its stale pre-replacement counts as follows:
+
+| Check | Final evidence | Result |
+|---|---|---|
+| Pushed source | PEIR `213a549` on the remote branch; KINGS `80ee747` on the remote branch | PASS |
+| Running PEIR artifact | `peir:dev` image `sha256:46545d4b354df1834042589625fca2dfb9d590f04557f10f06fb3735def349e4`; source-tree hash `dae72f46c368c3ec33d5a68d6125b04440af5f89a64e810b983ddc4422a07406` matches checkout | PASS |
+| PEIR endpoints/health | `/live`, `/ready`, `/health` HTTP 200; Docker health `healthy` | PASS |
+| Provider synchronization | `HEALTHY`; 53 orders; 0 unmatched orders; 0 PEIR-unmatched actions; 0 external-unowned activity | PASS |
+| KINGS runtime | `kings:local` healthy; not restarted during this work | PASS |
+| Edge runtime | No Edge container started or activated | INTENTIONAL GATE |
+| PEIR ledger | 45 KINGS execution rows; 21 closed; 14 with provider P&L; 7 null; one provider residual remains `OPEN` with lookup `VERIFIED` | PARTIAL |
+| Exact outcome reconciliation | Duplicate provider identities, missing fragment-level P&L, and 25 intentionally unattributed fills remain | BLOCKED |
+| Regression | KINGS `262 passed, 1 warning`; PEIR `342 passed, 1 skipped` | PASS |
+| Backup | Primary and secondary local backup sets created with volume/image archives and SHA-256 manifest | PASS — local only |
+
+The final PEIR source changes add exact client-order matching, quantity-bounded
+operator-close attribution, durable provider accounting, and paginated-history
+backfill. They prevent future silent ownership guesses and keep unresolved
+provider fills visible. They do not manufacture P&L for historical fragments
+where the provider evidence cannot support a deterministic allocation.
+
+The final verdict remains: PEIR local service readiness is verified, the KINGS
+Edge artifact is tested and pushed, and full Edge operational readiness is not
+verified. Formal PEIR acceptance, exact closed-outcome reconciliation, Edge
+activation/deployment evidence, a frozen Phase 2B baseline, and off-device
+backup/restore evidence remain open.

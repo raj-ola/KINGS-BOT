@@ -5,8 +5,8 @@
 **Phase status:** `PARTIAL — HISTORICAL PROVIDER RECONCILIATION AND EDGE ACTIVATION OPEN`  
 **Current work package:** Full KINGS/PEIR audit, verified PEIR runtime replacement, provider reconciliation, backup, and release control  
 **Implementation status:** PEIR local runtime ready; KINGS Edge isolated artifact verified but not activated; independent provider outcome reconciliation remains open  
-**Last status verification:** 2027-01-02T10:43:02+01:00
-**Last verified commits/images:** KINGS Edge branch `codex/independent-edge-refinement` at `356dbdd`; PEIR source HEAD `0dd545e`; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:7aff1927c2bc0997db197ab69753f41bb4aef586244705ec228f3ebb0c8f3045`
+**Last status verification:** 2027-01-02T11:25:00+01:00
+**Last verified commits/images:** KINGS Edge branch `codex/independent-edge-refinement` at `80ee747`; PEIR source HEAD `213a549`; fresh KINGS Edge image `kings-edge:full-audit-20270102` `sha256:1793a951cacfbf35c6609bb60b186542ef73d8d257ee2b40976f96d08c49d67`; running PEIR image `peir:dev` `sha256:46545d4b354df1834042589625fca2dfb9d590f04557f10f06fb3735def349e4`
 
 ## Current decision
 
@@ -325,4 +325,60 @@ package.
 - Do not place, modify, or close orders.
 - Do not enable automatic recommendation promotion or strategy modification.
 - Do not assess, connect, or begin work on any paused/disconnected bot.
+
+## Final bounded runtime and audit addendum — 2027-01-02T11:25+01:00
+
+The owner-approved local PEIR replacement and read-only audit sweep are now
+verified against the final pushed source. PEIR commit `213a549` is present on
+the remote branch, and the running `peir:dev` container uses image
+`sha256:46545d4b354df1834042589625fca2dfb9d590f04557f10f06fb3735def349e4`.
+The deterministic source-tree hash for `peir`, `marketing`, `pyproject.toml`,
+and `README.md` is `dae72f46c368c3ec33d5a68d6125b04440af5f89a64e810b983ddc4422a07406`
+both in the checkout and inside the running container.
+
+Final service checks returned `/live` 200, `/ready` 200, and `/health` 200;
+Docker health is `healthy`. KINGS remains `kings:local`, healthy, and was not
+restarted. The PEIR provider sync is `HEALTHY`, with 53 provider orders seen,
+zero unmatched provider orders, zero PEIR-unmatched actions, and zero
+external-unowned activity. Provider order history contains 53 rows, funding
+history contains 7 rows, and provider activity attribution contains 18 rows.
+
+The recurrence controls now cover exact PEIR client-order matching, bounded
+quantity allocation, durable provider-order accounting, funding-fee storage,
+and backfill from durable provider history after pagination. The complete PEIR
+suite passed `342 passed, 1 skipped` after the final source changes. KINGS Edge
+passed `262 passed, 1 warning`; the genuine 71-row export preflight remains
+`PASS`. No Edge container was activated.
+
+The current closed-outcome evidence is improved but not fully reconcilable:
+21 closed KINGS fragments are present, 14 have provider P&L and 7 remain null;
+several provider position identities still span multiple PEIR fragments, and
+25 provider fills remain intentionally unattributed because no exact PEIR exit
+identity exists. PEIR does not guess ownership. Therefore no Phase 2B baseline,
+profitability conclusion, or Edge recommendation promotion is authorized.
+
+The final local backup set is
+`C:\Users\user\Documents\Codex\_backups\KINGS_EDGE_PEIR_FULL_20270102_1125`,
+with a preserved copy at
+`C:\Users\user\Documents\Codex\_preserved-artifacts\KINGS_EDGE_PEIR_FULL_20270102_1125`.
+It includes source, evidence, KINGS runtime data, the PEIR volume archive, and
+the final Docker images; portable copies exclude credentials. This closes the
+local backup capture gate, but off-device/encrypted storage and a final restore
+drill remain required for disaster-recovery readiness.
+
+### Remaining genuine gates
+
+1. Formal PEIR operational acceptance and independent sign-off against the
+   final pushed runtime release.
+2. Stable-ID, quantity, fee, funding, close-time, and realized-P&L
+   reconciliation for every closed KINGS outcome; current evidence remains
+   aggregate/provider-backed but not exact one-to-one for all fragments.
+3. Explicit Edge pilot activation approval, followed by deployment-specific
+   sustained-capacity, recovery, monitoring, and frozen Phase 2B baseline
+   evidence.
+4. Encrypted off-device or offline backup copy plus a restore drill.
+
+The system is locally healthy at the PEIR service-safety layer and the KINGS
+Edge artifact is tested and reproducible. Full Edge operational readiness is
+still `NOT READY` until the gates above are closed.
 

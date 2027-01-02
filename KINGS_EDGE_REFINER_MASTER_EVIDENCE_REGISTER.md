@@ -113,3 +113,21 @@ test, and local backup sub-gates are closed. Formal acceptance, exact provider
 outcome reconciliation, Edge activation, sustained target capacity, and Phase
 2B baseline measurement remain open.
 
+## Final bounded-runtime evidence addendum — 2027-01-02T11:25+01:00
+
+| ID | Claim/evidence item | Source | Method / timestamp | Status |
+|---|---|---|---|---|
+| EV-080 | Final PEIR source and remote parity | PEIR checkout and `origin/codex/peir-multi-provider-core-20261229` | `git rev-parse` and `git ls-remote`; both resolve to `213a5497757d8eec8bb2051553e74bca394aeaed` | VERIFIED |
+| EV-081 | Final PEIR image/source parity | Running `peir` container and PEIR checkout | Image ID `sha256:46545d4b354df1834042589625fca2dfb9d590f04557f10f06fb3735def349e4`; deterministic source-tree hash `dae72f46c368c3ec33d5a68d6125b04440af5f89a64e810b983ddc4422a07406` matched host/container | PASS |
+| EV-082 | Final PEIR readiness | `peir:dev` local container | `/live`, `/ready`, `/health` HTTP 200; Docker health `healthy`; provider sync `HEALTHY` | PASS — local runtime |
+| EV-083 | Provider attribution recurrence controls | PEIR BloFin adapter, runtime, ledger, and regression tests | Exact client-order matching, quantity bounds, durable accounting, and paginated-history backfill; PEIR full suite `342 passed, 1 skipped` | VERIFIED |
+| EV-084 | Current KINGS outcome state | PEIR volume read-only query | 45 KINGS execution rows; 21 closed; 14 provider P&L; 7 null; provider sync 0 unmatched orders/actions and 0 external-unowned activity | VERIFIED — exact one-to-one reconciliation still blocked |
+| EV-085 | KINGS and PEIR process sweep | Docker runtime | One init plus one application process per container; KINGS healthy and not restarted; no Edge container | PASS |
+| EV-086 | Final local backup set | `C:\Users\user\Documents\Codex\_backups\KINGS_EDGE_PEIR_FULL_20270102_1125` and preserved copy | 381 hashed portable files, PEIR volume/image archives, KINGS runtime data; secrets excluded | PASS — local only |
+| EV-087 | Final release verdict | Master status and full-system audit | PEIR local safety readiness PASS; KINGS Edge artifact PASS/not activated; full Edge operational readiness NOT READY | VERIFIED |
+
+The final evidence verdict is unchanged at the operational boundary: local
+PEIR service readiness and recurrence prevention are verified, but formal PEIR
+acceptance, exact fragment-level provider reconciliation, Edge activation, a
+frozen Phase 2B baseline, and off-device backup/restore evidence remain open.
+

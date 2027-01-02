@@ -1,8 +1,8 @@
 # KINGS Edge Refiner — Backup Manifest
 
-**Created:** 2027-01-02T10:46:46+01:00  
-**Primary:** `C:\Users\user\Documents\Codex\_backups\KINGS_EDGE_PEIR_FULL_20270102_1015`  
-**Secondary:** `C:\Users\user\Documents\Codex\_preserved-artifacts\KINGS_EDGE_PEIR_FULL_20270102_1015`
+**Created:** 2027-01-02T11:25:00+01:00
+**Primary:** `C:\Users\user\Documents\Codex\_backups\KINGS_EDGE_PEIR_FULL_20270102_1125`
+**Secondary:** `C:\Users\user\Documents\Codex\_preserved-artifacts\KINGS_EDGE_PEIR_FULL_20270102_1125`
 
 ## Contents
 
@@ -13,15 +13,15 @@
 - PEIR named volume `peir-data` as a compressed archive;
 - committed, verified, and rollback Docker images;
 - Edge evidence output package;
-- SHA-256 manifest covering 1,736 portable backup files.
+- SHA-256 manifest covering 381 portable backup files.
 
 ## Key hashes
 
 | Artifact | SHA-256 |
 |---|---|
-| `docker-images/peir-data-volume-final.tar.gz` | `3ED873BA345E939D69D6941CBFE8F7C2DA576F2ED39E861F34C4BE03CD5E56A1` |
-| `docker-images/verified-images-final.tar` | `D2F35E865C9E7FD8C3FDDA9625F66A2428B8551331F15A68DEABDA79A18C3968` |
-| `BACKUP_SHA256_MANIFEST.csv` | `77714C0CF8ABA59D1CE4032AA5C29569241A4491396AD9497EAAF00DB42DC9B4` |
+| `docker-images/peir-data-volume-final2.tar.gz` | `26173051CC1EF0DB1E8CF91AF1FB7CF06394FD0B9D4693D7F5E27ED2AA617D09` |
+| `docker-images/verified-images-final2.tar` | `F908828C5B1BF25A69C6FBC0A193BF455E4FC744C775CAFE93A95A1EDD5268D1` |
+| `BACKUP_SHA256_MANIFEST.csv` | `CD46C9ACA3E5876B69CE1CFD4EF4F2C21FB9E8D616634DA7561701E652603382` |
 
 ## Protection limits
 
@@ -31,3 +31,10 @@ compromise. The remaining recovery action is to copy the manifest and backup to
 an encrypted offline or separately managed target and perform a restore drill.
 Portable backup archives intentionally exclude credentials and secret files;
 those require a separately managed secret-store backup procedure.
+
+The final images archive includes `peir:dev` from the pushed PEIR release,
+`peir:release-final5-20270102`, `kings:local`, and the tested but inactive
+`kings-edge:full-audit-20270102` artifact. The PEIR volume archive was created
+from the live named volume after the final readiness check. A read-only archive
+listing and restore check are still required before treating disaster recovery
+as closed; no off-device target was configured by this task.
